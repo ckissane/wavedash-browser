@@ -75,7 +75,7 @@ export function computeBezelRaycast({
   bezelSize = 64,
   pillGap = 12,
   cornerPadding = 22,
-  includeBookmarks = true,
+  includeBookmarks = false,
   includeShadow = true,
 }) {
   const list = Array.isArray(nodes) ? nodes : [...nodes.values()];

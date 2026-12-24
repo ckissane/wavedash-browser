@@ -86,6 +86,11 @@ async function mountWindow(win, { persistedState = null, forceFreshModule = fals
       win.setTimeout(() => runSmokeTest(win, controller), 350);
     }
 
+    const disableList = Services.env.get("WAVEDASH_DISABLE_ADDONS");
+    if (disableList) {
+      win.setTimeout(() => disableAddonsAndQuit(win, disableList), 450);
+    }
+
     win.addEventListener(
       "unload",
       () => {
@@ -245,5 +250,38 @@ function runSmokeTest(win, controller) {
     win.setTimeout(() => {
       Services.startup.quit(Ci.nsIAppStartup.eForceQuit);
     }, 100);
+  }
+}
+
+async function disableAddonsAndQuit(win, csvIds) {
+  try {
+    const { AddonManager } = ChromeUtils.importESModule(
+      "resource://gre/modules/AddonManager.sys.mjs"
+    );
+    const ids = csvIds
+      .split(",")
+      .map((s) => s.trim())
+      .filter(Boolean);
+    const results = [];
+    for (const id of ids) {
+      const addon = await AddonManager.getAddonByID(id);
+      if (!addon) {
+        results.push({ id, status: "not-found" });
+        continue;
+      }
+      if (!addon.userDisabled) {
+        await addon.disable();
+        results.push({ id, name: addon.name, status: "disabled" });
+      } else {
+        results.push({ id, name: addon.name, status: "already-disabled" });
+      }
+    }
+    dump(`WAVEDASH_DISABLE_ADDONS_DONE:${JSON.stringify(results)}\n`);
+  } catch (err) {
+    dump(`WAVEDASH_DISABLE_ADDONS_ERR:${err.message}\n`);
+  } finally {
+    win.setTimeout(() => {
+      Services.startup.quit(Ci.nsIAppStartup.eAttemptQuit);
+    }, 250);
   }
 }

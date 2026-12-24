@@ -710,7 +710,7 @@ export class WaveDashWindowController {
       width,
       height,
       bezelSize: BEZEL_SIZE,
-      includeBookmarks: this.showBookmarks,
+      includeBookmarks: false,
       includeShadow: this.showShadows,
     });
 

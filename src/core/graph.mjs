@@ -315,7 +315,7 @@ export class WaveDashGraph {
     );
   }
 
-  computeBezelLayout({ width, height, bezelSize = 64, includeBookmarks = true, includeShadow = true }) {
+  computeBezelLayout({ width, height, bezelSize = 64, includeBookmarks = false, includeShadow = true }) {
     if (this.semanticsDirty) {
       this.recomputeSemantics();
     }

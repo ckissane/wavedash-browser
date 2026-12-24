@@ -32,7 +32,9 @@
 /* Keep default tab strip alive for gBrowser APIs without occupying visual space */
 :root[data-wavedash="active"] #TabsToolbar,
 :root[data-wavedash="active"] #PersonalToolbar,
-:root[data-wavedash="active"] #toolbar-menubar {
+:root[data-wavedash="active"] #toolbar-menubar,
+:root[data-wavedash="active"] #sidebar-container,
+:root[data-wavedash="active"] #sidebar-launcher-splitter {
   position: fixed !important;
   top: -9999px !important;
   left: -9999px !important;

@@ -8,6 +8,8 @@
     "setup": "node scripts/setup-runtime.mjs",
     "dev": "node scripts/dev.mjs",
     "start": "node scripts/dev.mjs --no-watch",
+    "install:default": "node scripts/install-as-default.mjs",
+    "uninstall:default": "node scripts/uninstall-default.mjs",
     "test": "node --test test/*.test.mjs",
     "test:firefox": "node scripts/test-firefox.mjs",
     "reset-profile": "node scripts/setup-runtime.mjs --reset-profile"

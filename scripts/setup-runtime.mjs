@@ -122,5 +122,6 @@ export function setupRuntime({ devPort = 0, resetProfile = false, quiet = false 
 
 if (import.meta.url === `file://${process.argv[1]}`) {
   const resetProfile = process.argv.includes("--reset-profile");
-  setupRuntime({ resetProfile });
+  const quiet = process.argv.includes("--quiet");
+  setupRuntime({ resetProfile, quiet });
 }

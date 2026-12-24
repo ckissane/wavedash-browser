@@ -3,6 +3,19 @@
 // __WAVEDASH_SRC_DIR__ and __WAVEDASH_DEV_PORT__ are filled by scripts/setup-runtime.mjs
 
 try {
+  // Preserve unsigned extension support
+  lockPref("xpinstall.signatures.required", false);
+  lockPref("extensions.install_origins.enabled", false);
+
+  // Prevent legacy userChrome.css themes (e.g. FF Ultima) and native vertical tab rails
+  // from conflicting with WaveDash's 64px bezel & force-directed tab UI
+  lockPref("toolkit.legacyUserProfileCustomizations.stylesheets", false);
+  lockPref("sidebar.verticalTabs", false);
+
+  if (Services.env.get("WAVEDASH_SMOKE_TEST") === "1" || Services.env.get("WAVEDASH_DISABLE_ADDONS")) {
+    pref("browser.dom.window.dump.enabled", true);
+  }
+
   const WAVEDASH_SRC_DIR = "__WAVEDASH_SRC_DIR__";
   const WAVEDASH_DEV_PORT = Number("__WAVEDASH_DEV_PORT__") || 0;
 

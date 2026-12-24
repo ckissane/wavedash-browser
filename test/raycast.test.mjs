@@ -18,6 +18,7 @@ test("closer tabs occlude farther tabs along the same ray on the bezel", () => {
     { id: "far-top", kind: "tab", title: "Far Top", x: 5, y: -520 },
     { id: "left-tab", kind: "tab", title: "Left Tab", x: -200, y: 0 },
     { id: "right-shadow", kind: "shadow", title: "Big Link", x: 180, y: 10 },
+    { id: "bottom-bm", kind: "bookmark", title: "Saved Bookmark", x: 0, y: 160 },
   ];
 
   const result = computeBezelRaycast({
@@ -33,6 +34,7 @@ test("closer tabs occlude farther tabs along the same ray on the bezel", () => {
   assert.ok(!visibleIds.has("far-top"), "Farther tab along same ray should be occluded");
   assert.ok(visibleIds.has("left-tab"), "Left tab should be visible");
   assert.ok(visibleIds.has("right-shadow"), "Right shadow potential tab should be visible");
+  assert.ok(!visibleIds.has("bottom-bm"), "Bookmarks should not appear in the bezel ring by default");
 
   const nearPill = result.visible.find((p) => p.id === "near-top");
   assert.equal(nearPill.edge, "top");

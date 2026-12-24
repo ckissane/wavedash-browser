@@ -48,6 +48,12 @@ npm run test:firefox
 
 # Reset the isolated dev profile
 npm run reset-profile
+
+# Replace normal Firefox as your default browser (keeps your real profile & extensions)
+npm run install:default
+
+# Restore stock system Firefox at any time
+npm run uninstall:default
 ```
 
 If Firefox is installed in a non-standard location, pass `FIREFOX_DIR=/path/to/firefox npm run dev`.
