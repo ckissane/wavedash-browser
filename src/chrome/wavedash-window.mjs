@@ -9,6 +9,11 @@
 
 import { WaveDashGraph } from "resource://wavedash/core/graph.mjs";
 import { extractDomain } from "resource://wavedash/core/semantics.mjs";
+import {
+  buildAutocompleteItems,
+  looksLikeUrl,
+  normalizeUrlInput,
+} from "resource://wavedash/core/autocomplete.mjs";
 
 const HTML_NS = "http://www.w3.org/1999/xhtml";
 const BEZEL_X = 32;
@@ -40,16 +45,17 @@ function makeEl(doc, tag, attrs = {}, text = "") {
   return el;
 }
 
+function googleSearchUrl(query) {
+  return `https://www.google.com/search?q=${encodeURIComponent(query)}`;
+}
+
 function normalizeNavigationInput(raw) {
   const trimmed = (raw || "").trim();
   if (!trimmed) return "about:blank";
-  if (/^(https?|about|chrome|file|moz-extension):/i.test(trimmed)) {
-    return trimmed;
+  if (looksLikeUrl(trimmed)) {
+    return normalizeUrlInput(trimmed);
   }
-  if (!/\s/.test(trimmed) && /^[a-z0-9-]+(\.[a-z0-9-]+)+([/?#].*)?$/i.test(trimmed)) {
-    return `https://${trimmed}`;
-  }
-  return `https://duckduckgo.com/?q=${encodeURIComponent(trimmed)}`;
+  return googleSearchUrl(trimmed);
 }
 
 export class WaveDashWindowController {
@@ -85,6 +91,11 @@ export class WaveDashWindowController {
     this._saveTimer = null;
     this._morphSeq = 0;
     this._nextTabCounter = 1;
+    this._acItems = [];
+    this._acIndex = 0;
+    this._acSeq = 0;
+    this._acSuggestTimer = null;
+    this._acAbort = null;
     this._pendingParentOverride = undefined; // undefined = auto, null = root, string = explicit parentId
     this._dragState = null;
     this._panState = null;
@@ -338,19 +349,27 @@ export class WaveDashWindowController {
     hudActions.append(toggleBmBtn, toggleShadowBtn, reclusterBtn, backBtn);
     hudTop.append(legendPill, hudActions);
 
-    // Floating New Tab / Search command bar inside overview
+    // Floating New Tab / Search command bar + upward autocomplete dropdown inside overview
+    const commandWrap = makeEl(doc, "div", { class: "wd-overview-command-wrap" });
+    this.acListEl = makeEl(doc, "div", {
+      class: "wd-ac-list",
+      role: "listbox",
+      "data-open": "false",
+    });
+
     const commandBar = makeEl(doc, "form", { class: "wd-overview-command" });
     this.overviewInput = makeEl(doc, "input", {
       class: "wd-overview-input",
       type: "text",
-      placeholder: "Type URL or search to spawn a new tab (Enter = child, Shift+Enter = root) • Filter graph…",
+      placeholder: "Search Google, visit URL, or jump to tab (↑↓ select • Tab fill • Enter open)…",
       autocomplete: "off",
       spellcheck: "false",
     });
     const goBtn = makeEl(doc, "button", { class: "wd-ctrl-btn wd-accent", type: "submit" }, "Open ↵");
     commandBar.append(this.overviewInput, goBtn);
+    commandWrap.append(this.acListEl, commandBar);
 
-    this.overviewEl.append(this.worldStageEl, hudTop, commandBar);
+    this.overviewEl.append(this.worldStageEl, hudTop, commandWrap);
     host.appendChild(this.overviewEl);
 
     this._addListener(toggleBmBtn, "click", () => {
@@ -374,13 +393,37 @@ export class WaveDashWindowController {
     this._addListener(backBtn, "click", () => this.closeOverview());
 
     this._addListener(this.overviewInput, "input", () => {
-      this.filterQuery = this.overviewInput.value.trim().toLowerCase();
+      const val = this.overviewInput.value;
+      this.filterQuery = val.trim().toLowerCase();
+      this._updateAutocomplete(val, { allowEmpty: false });
     });
     this._addListener(this.overviewInput, "keydown", (e) => {
       if (e.key === "Escape") {
         e.preventDefault();
         e.stopPropagation();
         this.closeOverview();
+      } else if (e.key === "ArrowDown" || (e.ctrlKey && e.key.toLowerCase() === "n")) {
+        e.preventDefault();
+        if (this._acItems.length === 0) {
+          this._updateAutocomplete(this.overviewInput.value, { allowEmpty: true });
+        } else {
+          this._acIndex = (this._acIndex + 1) % this._acItems.length;
+          this._renderAutocompleteList();
+        }
+      } else if (e.key === "ArrowUp" || (e.ctrlKey && e.key.toLowerCase() === "p")) {
+        e.preventDefault();
+        if (this._acItems.length > 0) {
+          this._acIndex = (this._acIndex - 1 + this._acItems.length) % this._acItems.length;
+          this._renderAutocompleteList();
+        }
+      } else if (e.key === "Tab" && this._acItems.length > 0) {
+        e.preventDefault();
+        const item = this._acItems[this._acIndex] || this._acItems[0];
+        if (item?.fillText) {
+          this.overviewInput.value = item.fillText;
+          this.filterQuery = item.fillText.toLowerCase();
+          this._updateAutocomplete(item.fillText, { allowEmpty: false });
+        }
       } else if (e.key === "Enter" && e.shiftKey) {
         e.preventDefault();
         this._submitOverviewCommand(true);
@@ -1132,6 +1175,7 @@ export class WaveDashWindowController {
     const seq = ++this._morphSeq;
     this.overviewOpen = true;
     this.filterQuery = "";
+    this._clearAutocomplete();
     if (this.overviewInput) this.overviewInput.value = "";
 
     const root = this.doc.documentElement;
@@ -1218,6 +1262,7 @@ export class WaveDashWindowController {
     const metrics = this._measureCardInStage(nodeId);
 
     this.overviewOpen = false;
+    this._clearAutocomplete();
     root.setAttribute("data-wavedash-overview", "closed");
     root.setAttribute("data-wavedash-morph", "leaving");
     root.setAttribute("data-wavedash-browser-hidden", "true");
@@ -1252,7 +1297,254 @@ export class WaveDashWindowController {
     this._zoomRafId = this.win.requestAnimationFrame(stepZoomIn);
   }
 
+  _clearAutocomplete() {
+    this._acSeq++;
+    if (this._acSuggestTimer) {
+      this.win.clearTimeout(this._acSuggestTimer);
+      this._acSuggestTimer = null;
+    }
+    try {
+      this._acAbort?.abort();
+    } catch {
+      // ignore
+    }
+    this._acAbort = null;
+    this._acItems = [];
+    this._acIndex = 0;
+    if (this.acListEl) {
+      this.acListEl.setAttribute("data-open", "false");
+      this.acListEl.textContent = "";
+    }
+  }
+
+  _getOpenTabSnapshot() {
+    const out = [];
+    for (const node of this.graph.nodes.values()) {
+      if (node.kind === "tab") {
+        out.push({
+          id: node.id,
+          title: node.title,
+          url: node.url,
+          favicon: node.favicon || "",
+        });
+      }
+    }
+    return out;
+  }
+
+  async _queryPlacesAutocomplete(rawQuery, limit = 8) {
+    const PlacesUtils = getPlacesUtils();
+    if (!PlacesUtils?.promiseDBConnection) return [];
+    try {
+      const db = await PlacesUtils.promiseDBConnection();
+      const trimmed = (rawQuery || "").trim();
+      let rows;
+      if (!trimmed) {
+        rows = await db.executeCached(
+          `SELECT p.url, p.title, p.frecency,
+                  EXISTS(SELECT 1 FROM moz_bookmarks b WHERE b.fk = p.id) AS is_bm
+           FROM moz_places p
+           WHERE p.hidden = 0 AND p.frecency > 0 AND p.url LIKE 'http%'
+           ORDER BY p.frecency DESC
+           LIMIT :limit`,
+          { limit }
+        );
+      } else {
+        const pattern = `%${trimmed.replace(/[%_\\]/g, "\\$&")}%`;
+        rows = await db.executeCached(
+          `SELECT p.url, p.title, p.frecency,
+                  EXISTS(SELECT 1 FROM moz_bookmarks b WHERE b.fk = p.id) AS is_bm
+           FROM moz_places p
+           WHERE p.hidden = 0
+             AND p.url LIKE 'http%'
+             AND (p.url LIKE :pat ESCAPE '\\' OR p.title LIKE :pat ESCAPE '\\')
+           ORDER BY p.frecency DESC
+           LIMIT :limit`,
+          { pat: pattern, limit: limit * 2 }
+        );
+      }
+      return rows.map((row) => ({
+        url: row.getResultByName("url"),
+        title: row.getResultByName("title") || "",
+        frecency: Number(row.getResultByName("frecency")) || 0,
+        isBookmark: Boolean(row.getResultByName("is_bm")),
+      }));
+    } catch {
+      return [];
+    }
+  }
+
+  async _fetchGoogleSuggestions(rawQuery, signal) {
+    const trimmed = (rawQuery || "").trim();
+    if (!trimmed || trimmed.length < 2 || looksLikeUrl(trimmed)) return [];
+    const fetchFn = this.win.fetch || globalThis.fetch;
+    if (!fetchFn) return [];
+    try {
+      const url = `https://suggestqueries.google.com/complete/search?client=firefox&q=${encodeURIComponent(trimmed)}`;
+      const res = await fetchFn(url, { signal, cache: "no-store" });
+      if (!res.ok) return [];
+      const data = await res.json();
+      if (Array.isArray(data) && Array.isArray(data[1])) {
+        return data[1].slice(0, 6);
+      }
+    } catch {
+      // Aborted or offline
+    }
+    return [];
+  }
+
+  _updateAutocomplete(rawQuery, { allowEmpty = false } = {}) {
+    const trimmed = (rawQuery || "").trim();
+    if (!trimmed && !allowEmpty) {
+      this._clearAutocomplete();
+      return;
+    }
+
+    const seq = ++this._acSeq;
+    if (this._acSuggestTimer) {
+      this.win.clearTimeout(this._acSuggestTimer);
+      this._acSuggestTimer = null;
+    }
+    try {
+      this._acAbort?.abort();
+    } catch {
+      // ignore
+    }
+
+    const openTabs = this._getOpenTabSnapshot();
+    let places = [];
+    let searchSuggestions = [];
+
+    const recomputeAndRender = () => {
+      if (this._destroyed || seq !== this._acSeq || !this.overviewOpen) return;
+      this._acItems = buildAutocompleteItems({
+        query: rawQuery,
+        openTabs,
+        places,
+        searchSuggestions,
+        searchEngineName: "Google",
+        maxItems: 8,
+      });
+      if (this._acIndex >= this._acItems.length) {
+        this._acIndex = 0;
+      }
+      this._renderAutocompleteList();
+    };
+
+    // 1. Immediate local pass (open tabs + direct URL / Google search)
+    this._acIndex = 0;
+    recomputeAndRender();
+
+    // 2. Fast async Firefox Places history & bookmarks pass (<5ms)
+    this._queryPlacesAutocomplete(trimmed, 8).then((res) => {
+      if (this._destroyed || seq !== this._acSeq || !this.overviewOpen) return;
+      places = res;
+      recomputeAndRender();
+    });
+
+    // 3. Debounced live Google search suggestions
+    if (trimmed.length >= 2 && !looksLikeUrl(trimmed)) {
+      this._acSuggestTimer = this.win.setTimeout(async () => {
+        this._acSuggestTimer = null;
+        if (this._destroyed || seq !== this._acSeq || !this.overviewOpen) return;
+        const controller = new this.win.AbortController();
+        this._acAbort = controller;
+        const suggs = await this._fetchGoogleSuggestions(trimmed, controller.signal);
+        if (this._destroyed || seq !== this._acSeq || !this.overviewOpen) return;
+        searchSuggestions = suggs;
+        recomputeAndRender();
+      }, 75);
+    }
+  }
+
+  _renderAutocompleteList() {
+    if (!this.acListEl) return;
+    if (this._acItems.length === 0) {
+      this.acListEl.setAttribute("data-open", "false");
+      this.acListEl.textContent = "";
+      return;
+    }
+
+    const frag = this.doc.createDocumentFragment();
+    this._acItems.forEach((item, idx) => {
+      const row = makeEl(this.doc, "div", {
+        class: "wd-ac-item",
+        role: "option",
+        "data-selected": String(idx === this._acIndex),
+        "data-kind": item.kind,
+      });
+
+      const glyph = makeEl(this.doc, "span", { class: "wd-ac-icon" });
+      if (item.favicon) {
+        glyph.appendChild(makeEl(this.doc, "img", { src: item.favicon, alt: "" }));
+      } else if (item.kind === "search") {
+        glyph.textContent = "G";
+      } else if (item.kind === "bookmark") {
+        glyph.textContent = "★";
+      } else if (item.kind === "tab") {
+        glyph.textContent = "◎";
+      } else if (item.kind === "url") {
+        glyph.textContent = "↗";
+      } else {
+        glyph.textContent = "◷";
+      }
+
+      const main = makeEl(this.doc, "div", { class: "wd-ac-main" });
+      main.appendChild(makeEl(this.doc, "div", { class: "wd-ac-title" }, item.title || ""));
+      if (item.subtitle) {
+        main.appendChild(makeEl(this.doc, "div", { class: "wd-ac-sub" }, item.subtitle));
+      }
+
+      const badge = makeEl(this.doc, "span", { class: "wd-ac-badge" }, item.badge || "");
+      row.append(glyph, main, badge);
+
+      row.addEventListener("mouseenter", () => {
+        this._acIndex = idx;
+        for (let i = 0; i < this.acListEl.children.length; i++) {
+          this.acListEl.children[i].setAttribute("data-selected", String(i === idx));
+        }
+      });
+      row.addEventListener("mousedown", (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        this._activateAutocompleteItem(item, e.shiftKey);
+      });
+
+      frag.appendChild(row);
+    });
+
+    this.acListEl.textContent = "";
+    this.acListEl.appendChild(frag);
+    this.acListEl.setAttribute("data-open", "true");
+  }
+
+  _activateAutocompleteItem(item, asRoot = false) {
+    if (!item) return;
+    if (item.kind === "tab" && item.nodeId) {
+      const targetNode = this.graph.nodes.get(item.nodeId);
+      if (targetNode) {
+        this.closeOverview(targetNode.id, () => this._activateNode(targetNode));
+        return;
+      }
+    }
+
+    const url =
+      item.kind === "search"
+        ? googleSearchUrl(item.query || item.title)
+        : item.url || normalizeNavigationInput(item.title);
+    const parentId = asRoot ? null : this.graph.activeTabId;
+    this.openNewTab(url, { parentId });
+    this.closeOverview();
+    this.setMode("bezel");
+  }
+
   _submitOverviewCommand(asRoot = false) {
+    const selected = this._acItems[this._acIndex];
+    if (selected) {
+      this._activateAutocompleteItem(selected, asRoot);
+      return;
+    }
+
     const raw = (this.overviewInput?.value || "").trim();
     if (!raw) {
       this.openNewTab("about:blank", {
@@ -1643,6 +1935,7 @@ export class WaveDashWindowController {
     this._destroyed = true;
     this._stopOverviewLoop();
     this._clearMorphAnimations();
+    this._clearAutocomplete();
     if (this._bgPhysicsTimer) this.win.clearInterval(this._bgPhysicsTimer);
     if (this._saveTimer) this.win.clearTimeout(this._saveTimer);
 
