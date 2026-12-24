@@ -22,6 +22,14 @@ function getPlacesUtils() {
   }
 }
 
+function getPageThumbs() {
+  try {
+    return ChromeUtils.importESModule("resource://gre/modules/PageThumbs.sys.mjs").PageThumbs;
+  } catch {
+    return null;
+  }
+}
+
 function makeEl(doc, tag, attrs = {}, text = "") {
   const el = doc.createElementNS(HTML_NS, tag);
   for (const [k, v] of Object.entries(attrs)) {
@@ -68,6 +76,8 @@ export class WaveDashWindowController {
     // Runtime bookkeeping
     this._tabById = new Map();
     this._bubbleEls = new Map();
+    this._thumbCache = new Map(); // nodeId -> { url, src, ts }
+    this._thumbCanvas = null;
     this._cleanups = [];
     this._rafId = null;
     this._bgPhysicsTimer = null;
@@ -106,6 +116,9 @@ export class WaveDashWindowController {
     this._renderBezelPills();
     this._updateActiveMeta();
     this._requestActivePageScan();
+    if (this.gBrowser?.selectedTab) {
+      this.win.setTimeout(() => this._captureTabThumbnail(this.gBrowser.selectedTab), 450);
+    }
 
     // Light background physics heartbeat so Mode 1 raycasting settles smoothly after tab/visit changes
     this._bgPhysicsTimer = this.win.setInterval(() => {
@@ -515,6 +528,7 @@ export class WaveDashWindowController {
         this._updateActiveMeta();
         this._renderBezelPills();
         this._requestActivePageScan();
+        this.win.setTimeout(() => this._captureTabThumbnail(tab), 220);
         this._scheduleSave();
       });
 
@@ -539,6 +553,7 @@ export class WaveDashWindowController {
         if (tab === this.gBrowser.selectedTab) {
           this._updateActiveMeta();
           this._requestActivePageScan();
+          this.win.setTimeout(() => this._captureTabThumbnail(tab, true), 550);
         }
         this._renderBezelPills();
         this._scheduleSave();
@@ -879,6 +894,82 @@ export class WaveDashWindowController {
     this.camZoom = 1;
   }
 
+  async _captureTabThumbnail(tab, force = false) {
+    if (this._destroyed || !tab || !tab.linkedBrowser) return;
+    const id = this._ensureTabId(tab);
+    let url = "";
+    try {
+      url = tab.linkedBrowser.currentURI?.spec || "";
+    } catch {
+      return;
+    }
+    if (!url || url === "about:blank") return;
+
+    const existing = this._thumbCache.get(id);
+    if (!force && existing && existing.url === url && Date.now() - existing.ts < 8000) {
+      return;
+    }
+
+    try {
+      const wg = tab.linkedBrowser.browsingContext?.currentWindowGlobal;
+      if (!wg || typeof wg.drawSnapshot !== "function") return;
+      const bw = Math.max(320, Math.min(1440, tab.linkedBrowser.clientWidth || 1280));
+      const bh = Math.max(200, Math.min(900, tab.linkedBrowser.clientHeight || 800));
+      const rect = new this.win.DOMRect(0, 0, bw, bh);
+      const scale = Math.min(0.32, 320 / bw);
+      const bitmap = await wg.drawSnapshot(rect, scale, "rgb(20, 22, 27)");
+      if (!bitmap || this._destroyed) return;
+
+      if (!this._thumbCanvas) {
+        this._thumbCanvas = makeEl(this.doc, "canvas", { width: "260", height: "162" });
+      }
+      const c = this._thumbCanvas;
+      const ctx = c.getContext("2d");
+      ctx.fillStyle = "#14161b";
+      ctx.fillRect(0, 0, c.width, c.height);
+
+      // Cover-fit preserving aspect ratio from top of page
+      const srcAspect = bitmap.width / Math.max(1, bitmap.height);
+      const dstAspect = c.width / c.height;
+      let sx = 0;
+      let sy = 0;
+      let sw = bitmap.width;
+      let sh = bitmap.height;
+      if (srcAspect > dstAspect) {
+        sw = bitmap.height * dstAspect;
+        sx = (bitmap.width - sw) / 2;
+      } else {
+        sh = bitmap.width / dstAspect;
+      }
+      ctx.drawImage(bitmap, sx, sy, sw, sh, 0, 0, c.width, c.height);
+      bitmap.close?.();
+
+      const dataUrl = c.toDataURL("image/jpeg", 0.78);
+      this._thumbCache.set(id, { url, src: dataUrl, ts: Date.now() });
+    } catch {
+      // Fall back silently to PageThumbs or domain preview
+    }
+  }
+
+  _getThumbnailSrc(node) {
+    if (!node) return "";
+    const cached = this._thumbCache.get(node.id);
+    if (cached && cached.src && (!node.url || cached.url === node.url)) {
+      return cached.src;
+    }
+    if (node.url && /^https?:\/\//i.test(node.url)) {
+      const PageThumbs = getPageThumbs();
+      if (PageThumbs?.getThumbnailURL) {
+        try {
+          return PageThumbs.getThumbnailURL(node.url);
+        } catch {
+          return "";
+        }
+      }
+    }
+    return "";
+  }
+
   _updateBrowserZoomTarget(nodeId) {
     const node = this.graph.nodes.get(nodeId || this.graph.activeTabId);
     const { w, h } = this._getViewportRect();
@@ -887,9 +978,9 @@ export class WaveDashWindowController {
     if (node) {
       const pt = this._worldToScreen(node.x, node.y);
       tx = pt.x - w / 2;
-      ty = pt.y - h / 2;
+      ty = pt.y - h / 2 + 12;
     }
-    const scale = Math.max(0.06, Math.min(0.16, 110 / Math.max(w, h)));
+    const scale = Math.max(0.09, Math.min(0.22, 196 / Math.max(w, h)));
     const root = this.doc.documentElement;
     root.style.setProperty("--wd-zoom-tx", `${Math.round(tx)}px`);
     root.style.setProperty("--wd-zoom-ty", `${Math.round(ty)}px`);
@@ -901,6 +992,11 @@ export class WaveDashWindowController {
     this.overviewOpen = true;
     this.filterQuery = "";
     if (this.overviewInput) this.overviewInput.value = "";
+
+    // Capture a fresh live thumbnail of the active tab right as we zoom out
+    if (this.gBrowser?.selectedTab) {
+      this._captureTabThumbnail(this.gBrowser.selectedTab, true);
+    }
 
     this.graph.recomputeSemantics();
     this._centerCameraOnActive();
@@ -989,10 +1085,11 @@ export class WaveDashWindowController {
       "data-node-id": node.id,
     });
 
+    // Header ABOVE the thumbnail rectangle: icon + tab title (+ close button on hover)
+    const header = makeEl(this.doc, "div", { class: "wd-card-header" });
     const icon = makeEl(this.doc, "div", { class: "wd-bubble-icon" });
     const title = makeEl(this.doc, "div", { class: "wd-bubble-title" });
-    const domain = makeEl(this.doc, "div", { class: "wd-bubble-domain" });
-    el.append(icon, title, domain);
+    header.append(icon, title);
 
     if (node.kind === "tab") {
       const closeBtn = makeEl(this.doc, "button", {
@@ -1004,8 +1101,24 @@ export class WaveDashWindowController {
         e.stopPropagation();
         this._closeTabById(node.id);
       });
-      el.appendChild(closeBtn);
+      header.appendChild(closeBtn);
     }
+
+    // Rectangular page thumbnail frame below header
+    const thumbWrap = makeEl(this.doc, "div", { class: "wd-card-thumb" });
+    const thumbImg = makeEl(this.doc, "img", { class: "wd-card-thumb-img", alt: "" });
+    const thumbFallback = makeEl(this.doc, "div", { class: "wd-card-thumb-fallback" });
+    const domain = makeEl(this.doc, "div", { class: "wd-bubble-domain" });
+    thumbFallback.appendChild(domain);
+    thumbImg.addEventListener("load", () => {
+      thumbWrap.setAttribute("data-has-thumb", "true");
+    });
+    thumbImg.addEventListener("error", () => {
+      thumbWrap.setAttribute("data-has-thumb", "false");
+    });
+    thumbWrap.append(thumbFallback, thumbImg);
+
+    el.append(header, thumbWrap);
 
     // Drag to reposition & pin; click to zoom into tab!
     let moved = false;
@@ -1095,9 +1208,9 @@ export class WaveDashWindowController {
       cx /= members.length;
       cy /= members.length;
 
-      let maxR = 65;
+      let maxR = 110;
       for (const m of members) {
-        maxR = Math.max(maxR, Math.hypot(m.x - cx, m.y - cy) + 64);
+        maxR = Math.max(maxR, Math.hypot(m.x - cx, m.y - cy) + 106);
       }
 
       const sc = this._worldToScreen(cx, cy);
@@ -1164,7 +1277,7 @@ export class WaveDashWindowController {
 
         // Directional arrowhead pointing from parent -> child
         const angle = Math.atan2(p2.y - p1.y, p2.x - p1.x);
-        const tipDist = Math.max(24, Math.hypot(p2.x - p1.x, p2.y - p1.y) - 56 * this.camZoom);
+        const tipDist = Math.max(28, Math.hypot(p2.x - p1.x, p2.y - p1.y) - 92 * this.camZoom);
         const ax = p1.x + Math.cos(angle) * tipDist;
         const ay = p1.y + Math.sin(angle) * tipDist;
         ctx.beginPath();
@@ -1205,13 +1318,27 @@ export class WaveDashWindowController {
       const iconEl = el.querySelector(".wd-bubble-icon");
       const titleEl = el.querySelector(".wd-bubble-title");
       const domainEl = el.querySelector(".wd-bubble-domain");
+      const thumbWrap = el.querySelector(".wd-card-thumb");
+      const thumbImg = el.querySelector(".wd-card-thumb-img");
 
       if (titleEl && titleEl.textContent !== node.title) {
         titleEl.textContent = node.title || "Tab";
       }
-      const domText = node.kind === "shadow" ? "shadow link" : extractDomain(node.url);
+      const domText = node.kind === "shadow" ? `shadow · ${extractDomain(node.url)}` : extractDomain(node.url);
       if (domainEl && domainEl.textContent !== domText) {
-        domainEl.textContent = domText;
+        domainEl.textContent = domText || "tab";
+      }
+      if (thumbImg && thumbWrap) {
+        const thumbSrc = node.kind === "shadow" ? "" : this._getThumbnailSrc(node);
+        if (thumbImg.dataset.thumbSrc !== thumbSrc) {
+          thumbImg.dataset.thumbSrc = thumbSrc;
+          if (thumbSrc) {
+            thumbImg.setAttribute("src", thumbSrc);
+          } else {
+            thumbImg.removeAttribute("src");
+            thumbWrap.setAttribute("data-has-thumb", "false");
+          }
+        }
       }
       if (iconEl) {
         const iconSig = `${node.kind}:${node.favicon || ""}`;

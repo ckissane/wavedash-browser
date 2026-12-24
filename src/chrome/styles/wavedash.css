@@ -77,10 +77,10 @@
   overflow: hidden !important;
 }
 
-/* Bubble zoom-out state triggered by New Tab shortcut (Ctrl+T / Cmd+T) */
+/* Zoom-out state triggered by New Tab shortcut (Ctrl+T / Cmd+T) */
 :root[data-wavedash="active"][data-wavedash-overview="open"] #browser {
   transform: translate(var(--wd-zoom-tx), var(--wd-zoom-ty)) scale(var(--wd-zoom-scale)) !important;
-  border-radius: 999px !important;
+  border-radius: 18px !important;
   opacity: 0 !important;
   pointer-events: none !important;
 }
@@ -520,130 +520,185 @@
   transform: translate(-50%, -50%);
   display: flex;
   flex-direction: column;
-  align-items: center;
-  justify-content: center;
+  align-items: stretch;
   gap: 5px;
-  width: 106px;
-  height: 106px;
-  padding: 10px;
-  border-radius: 50%;
-  background: rgba(29, 33, 41, 0.92);
-  border: 2px solid var(--wd-cluster-color, #8aa8d6);
-  color: #f0f4f8;
-  text-align: center;
-  box-shadow:
-    0 10px 26px rgba(0, 0, 0, 0.44),
-    0 0 0 0 rgba(138, 168, 214, 0);
+  width: 174px;
+  padding: 0;
+  border-radius: 12px;
+  background: transparent;
+  color: #eef2f8;
   pointer-events: auto;
   cursor: pointer;
   box-sizing: border-box;
   transition:
-    box-shadow 160ms ease,
-    background 160ms ease,
-    border-color 160ms ease,
+    transform 150ms cubic-bezier(0.22, 1, 0.36, 1),
     opacity 160ms ease;
 }
 
 .wd-bubble:hover {
-  background: rgba(41, 47, 58, 0.98);
-  box-shadow:
-    0 14px 34px rgba(0, 0, 0, 0.56),
-    0 0 0 5px rgba(138, 168, 214, 0.22);
   z-index: 40;
 }
 
-.wd-bubble[data-active="true"] {
-  width: 122px;
-  height: 122px;
-  background: rgba(36, 44, 58, 0.97);
-  border-width: 2.5px;
+.wd-bubble:hover .wd-card-thumb {
+  border-color: rgba(255, 255, 255, 0.42);
   box-shadow:
-    0 0 0 6px rgba(138, 168, 214, 0.24),
-    0 16px 38px rgba(0, 0, 0, 0.6);
+    0 14px 32px rgba(0, 0, 0, 0.58),
+    0 0 0 3px rgba(138, 168, 214, 0.22);
+}
+
+.wd-bubble[data-active="true"] {
+  width: 198px;
   z-index: 30;
 }
 
+.wd-bubble[data-active="true"] .wd-card-thumb {
+  border-width: 2px;
+  border-color: var(--wd-accent);
+  box-shadow:
+    0 0 0 4px rgba(138, 168, 214, 0.24),
+    0 16px 38px rgba(0, 0, 0, 0.62);
+}
+
 .wd-bubble[data-kind="bookmark"] {
-  width: 78px;
-  height: 78px;
-  border-radius: 20px;
-  background: rgba(42, 48, 63, 0.88);
-  border-width: 1.5px;
-  border-color: rgba(176, 162, 224, 0.62);
+  width: 136px;
+}
+
+.wd-bubble[data-kind="bookmark"] .wd-card-thumb {
+  border-color: rgba(176, 162, 224, 0.5);
+  background: rgba(36, 41, 54, 0.92);
 }
 
 .wd-bubble[data-kind="shadow"] {
-  width: 82px;
-  height: 82px;
-  border-radius: 50%;
-  background: rgba(255, 255, 255, 0.05);
-  border: 1.5px dashed rgba(190, 204, 228, 0.52);
-  color: #d4deef;
+  width: 140px;
+}
+
+.wd-bubble[data-kind="shadow"] .wd-card-thumb {
+  background: rgba(255, 255, 255, 0.045);
+  border: 1.5px dashed rgba(190, 204, 228, 0.45);
+  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.28);
 }
 
 .wd-bubble[data-dimmed="true"] {
-  opacity: 0.2;
+  opacity: 0.18;
+}
+
+/* Header bar sitting ABOVE the page thumbnail rectangle */
+.wd-card-header {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 3px 6px;
+  border-radius: 8px;
+  background: rgba(22, 25, 31, 0.84);
+  border: 1px solid rgba(255, 255, 255, 0.09);
+  backdrop-filter: blur(8px);
+  min-width: 0;
 }
 
 .wd-bubble-icon {
-  width: 22px;
-  height: 22px;
-  border-radius: 6px;
-  background: rgba(255, 255, 255, 0.1);
+  width: 16px;
+  height: 16px;
+  min-width: 16px;
+  border-radius: 4px;
+  background: rgba(255, 255, 255, 0.08);
   display: flex;
   align-items: center;
   justify-content: center;
-  font-size: 12px;
+  font-size: 10px;
   overflow: hidden;
   flex-shrink: 0;
 }
 
 .wd-bubble-icon img {
-  width: 16px;
-  height: 16px;
+  width: 14px;
+  height: 14px;
   object-fit: contain;
 }
 
 .wd-bubble-title {
-  font-size: 11px;
-  font-weight: 700;
+  flex: 1;
+  min-width: 0;
+  font-size: 11.5px;
+  font-weight: 600;
   line-height: 1.2;
-  max-width: 84px;
-  max-height: 2.4em;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  display: -webkit-box;
-  -webkit-line-clamp: 2;
-  -webkit-box-orient: vertical;
-}
-
-.wd-bubble-domain {
-  font-size: 9.5px;
-  color: var(--wd-text-muted);
-  max-width: 78px;
+  color: #edf1f8;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 
-.wd-bubble-close {
+/* Rectangular 16:10 page thumbnail card below header */
+.wd-card-thumb {
+  position: relative;
+  width: 100%;
+  aspect-ratio: 16 / 10;
+  border-radius: 10px;
+  overflow: hidden;
+  background: linear-gradient(145deg, rgba(31, 36, 46, 0.96), rgba(20, 23, 29, 0.98));
+  border: 1.5px solid var(--wd-cluster-color, #8aa8d6);
+  box-shadow: 0 10px 26px rgba(0, 0, 0, 0.46);
+  transition:
+    border-color 150ms ease,
+    box-shadow 150ms ease;
+}
+
+.wd-card-thumb-img {
   position: absolute;
-  top: 2px;
-  right: 2px;
-  width: 22px;
-  height: 22px;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  object-position: top center;
+  opacity: 0;
+  transition: opacity 160ms ease;
+}
+
+.wd-card-thumb[data-has-thumb="true"] .wd-card-thumb-img {
+  opacity: 1;
+}
+
+.wd-card-thumb-fallback {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 10px;
+  background:
+    radial-gradient(circle at 50% 35%, rgba(255, 255, 255, 0.055), transparent 70%);
+}
+
+.wd-card-thumb[data-has-thumb="true"] .wd-card-thumb-fallback {
+  opacity: 0;
+}
+
+.wd-bubble-domain {
+  font-size: 10.5px;
+  font-weight: 500;
+  color: var(--wd-text-muted);
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  text-align: center;
+}
+
+.wd-bubble-close {
+  width: 17px;
+  height: 17px;
+  min-width: 17px;
   border-radius: 50%;
-  border: 1px solid rgba(255, 255, 255, 0.2);
-  background: rgba(20, 22, 26, 0.92);
-  color: #f87171;
-  font-size: 13px;
+  border: none;
+  background: rgba(255, 255, 255, 0.08);
+  color: #cbd5e1;
+  font-size: 12px;
   line-height: 1;
   display: flex;
   align-items: center;
   justify-content: center;
   opacity: 0;
   cursor: pointer;
-  transition: opacity 120ms ease, background 120ms ease;
+  transition: opacity 120ms ease, background 120ms ease, color 120ms ease;
 }
 
 .wd-bubble:hover .wd-bubble-close {
@@ -652,7 +707,7 @@
 
 .wd-bubble-close:hover {
   background: #ef4444;
-  color: #fff;
+  color: #ffffff;
 }
 
 /* Overview HUD (top hints & bottom floating command/new-tab bar) */
