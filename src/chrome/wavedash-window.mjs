@@ -434,12 +434,33 @@ export class WaveDashWindowController {
       this._submitOverviewCommand(false);
     });
 
-    // Overview canvas pan & zoom interactions
+    // Overview canvas pan & zoom interactions (delta-proportional for precision trackpads + mice)
     this._addListener(this.overviewEl, "wheel", (e) => {
       if (!this.overviewOpen) return;
+      if (e.target?.closest?.(".wd-ac-list")) return;
       e.preventDefault();
-      const factor = e.deltaY < 0 ? 1.12 : 0.89;
-      this.camZoom = Math.max(0.35, Math.min(2.4, this.camZoom * factor));
+
+      // Normalize wheel delta into CSS pixels across pixel/line/page modes
+      let deltaPx = e.deltaY;
+      if (e.deltaMode === 1) deltaPx *= 16;
+      else if (e.deltaMode === 2) deltaPx *= 320;
+      if (!Number.isFinite(deltaPx) || deltaPx === 0) return;
+
+      // Gentle, smooth exponential zoom clamped per event (ideal for 120Hz trackpads & scroll wheels)
+      const factor = Math.max(0.95, Math.min(1.05, Math.exp(-deltaPx * 0.0012)));
+      const prevZoom = this.camZoom;
+      const nextZoom = Math.max(0.35, Math.min(2.4, prevZoom * factor));
+      if (nextZoom === prevZoom) return;
+
+      // Zoom smoothly around the pointer position
+      const rect = this.overviewEl.getBoundingClientRect();
+      const sx = e.clientX - rect.left;
+      const sy = e.clientY - rect.top;
+      const before = this._screenToWorld(sx, sy);
+      this.camZoom = nextZoom;
+      const after = this._screenToWorld(sx, sy);
+      this.camX += before.x - after.x;
+      this.camY += before.y - after.y;
     }, { passive: false });
 
     this._addListener(this.overviewCanvas, "pointerdown", (e) => {
@@ -1223,14 +1244,14 @@ export class WaveDashWindowController {
       root.setAttribute("data-wavedash-morph", "entering");
       root.setAttribute("data-wavedash-browser-hidden", "true");
 
-      // 5. Smooth exponential camera zoom-out (380ms, zero crossfade)
-      const duration = 380;
+      // 5. Smooth exponential camera zoom-out (580ms, zero crossfade)
+      const duration = 580;
       const startTime = this.win.performance.now();
 
       const stepZoom = (now) => {
         if (this._destroyed || seq !== this._morphSeq || !this.overviewOpen) return;
         const u = Math.min(1, Math.max(0, (now - startTime) / duration));
-        const p = 1 - Math.pow(1 - u, 3.0);
+        const p = 1 - Math.pow(1 - u, 2.5);
         this._applyStageZoom(metrics, p);
 
         if (u < 1) {
@@ -1273,13 +1294,13 @@ export class WaveDashWindowController {
     }
 
     // 3. Smooth exponential camera zoom-in from FDL overview (p=1) -> 1:1 full webpage (p=0), NO crossfade!
-    const duration = 320;
+    const duration = 480;
     const startTime = this.win.performance.now();
 
     const stepZoomIn = (now) => {
       if (this._destroyed || seq !== this._morphSeq || this.overviewOpen) return;
       const u = Math.min(1, Math.max(0, (now - startTime) / duration));
-      const p = Math.pow(1 - u, 2.6); // 1 -> 0 smoothly
+      const p = Math.pow(1 - u, 2.2); // 1 -> 0 smoothly
       this._applyStageZoom(metrics, p);
 
       if (u < 1) {
