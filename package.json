@@ -1,0 +1,18 @@
+{
+  "name": "wavedash-browser",
+  "version": "0.1.0",
+  "description": "WaveDash Browser — Spatial Force-Directed Firefox Fork with Raycasted Bezel Tabs & Bubble Overview",
+  "type": "module",
+  "private": true,
+  "scripts": {
+    "setup": "node scripts/setup-runtime.mjs",
+    "dev": "node scripts/dev.mjs",
+    "start": "node scripts/dev.mjs --no-watch",
+    "test": "node --test test/*.test.mjs",
+    "test:firefox": "node scripts/test-firefox.mjs",
+    "reset-profile": "node scripts/setup-runtime.mjs --reset-profile"
+  },
+  "engines": {
+    "node": ">=20"
+  }
+}
