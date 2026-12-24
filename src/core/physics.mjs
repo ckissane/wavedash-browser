@@ -20,9 +20,9 @@ export const DEFAULT_PHYSICS_CONFIG = {
   semanticRestLength: 235,
   shadowOrbitStrength: 0.095,
   shadowOrbitRadius: 190,
-  collisionRadiusTab: 84,
-  collisionRadiusBookmark: 62,
-  collisionRadiusShadow: 64,
+  collisionRadiusTab: 102,
+  collisionRadiusBookmark: 74,
+  collisionRadiusShadow: 76,
   damping: 0.84,
   maxVelocity: 28,
 };

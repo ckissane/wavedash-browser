@@ -939,8 +939,14 @@ export class WaveDashWindowController {
     return { w, h };
   }
 
+  _getOverviewRect() {
+    const w = Math.max(200, this.win.innerWidth || 1280);
+    const h = Math.max(160, this.win.innerHeight || 800);
+    return { w, h };
+  }
+
   _worldToScreen(wx, wy) {
-    const { w, h } = this._getViewportRect();
+    const { w, h } = this._getOverviewRect();
     return {
       x: (wx - this.camX) * this.camZoom + w / 2,
       y: (wy - this.camY) * this.camZoom + h / 2,
@@ -948,7 +954,7 @@ export class WaveDashWindowController {
   }
 
   _screenToWorld(sx, sy) {
-    const { w, h } = this._getViewportRect();
+    const { w, h } = this._getOverviewRect();
     return {
       x: (sx - w / 2) / this.camZoom + this.camX,
       y: (sy - h / 2) / this.camZoom + this.camY,
@@ -993,12 +999,13 @@ export class WaveDashWindowController {
   }
 
   _measureCardInStage(nodeId) {
-    const { w, h } = this._getViewportRect();
+    const vp = this._getViewportRect();
+    const ov = this._getOverviewRect();
     const stageRect = this.worldStageEl.getBoundingClientRect();
-    const stageLeft = stageRect.width > 10 ? stageRect.left : BEZEL_X;
-    const stageTop = stageRect.height > 10 ? stageRect.top : BEZEL_Y;
-    const stageW = stageRect.width > 10 ? stageRect.width : w;
-    const stageH = stageRect.height > 10 ? stageRect.height : h;
+    const stageLeft = stageRect.width > 10 ? stageRect.left : 0;
+    const stageTop = stageRect.height > 10 ? stageRect.top : 0;
+    const stageW = stageRect.width > 10 ? stageRect.width : ov.w;
+    const stageH = stageRect.height > 10 ? stageRect.height : ov.h;
 
     const cardEl = this._bubbleEls.get(nodeId || this.graph.activeTabId);
     const thumbEl = cardEl?.querySelector(".wd-card-thumb");
@@ -1020,7 +1027,8 @@ export class WaveDashWindowController {
 
     const tcx = thumbX + thumbW / 2;
     const tcy = thumbY + thumbH / 2;
-    const zoomFull = Math.max(1.2, Math.min(18, stageW / Math.max(1, thumbW)));
+    // Scale so .wd-card-thumb lands pixel-for-pixel on #browser's (BEZEL_X, BEZEL_Y, vp.w, vp.h) rect
+    const zoomFull = Math.max(1.2, Math.min(18, vp.w / Math.max(1, thumbW)));
 
     return { stageW, stageH, thumbX, thumbY, thumbW, thumbH, tcx, tcy, zoomFull, thumbEl };
   }
@@ -1586,7 +1594,7 @@ export class WaveDashWindowController {
 
   _resizeCanvas() {
     if (!this.overviewCanvas) return;
-    const { w, h } = this._getViewportRect();
+    const { w, h } = this._getOverviewRect();
     const dpr = this.win.devicePixelRatio || 1;
     this.overviewCanvas.width = Math.round(w * dpr);
     this.overviewCanvas.height = Math.round(h * dpr);
@@ -1725,7 +1733,7 @@ export class WaveDashWindowController {
     if (!canvas) return;
     const ctx = canvas.getContext("2d");
     const dpr = this.win.devicePixelRatio || 1;
-    const { w, h } = this._getViewportRect();
+    const { w, h } = this._getOverviewRect();
 
     if (canvas.width !== Math.round(w * dpr) || canvas.height !== Math.round(h * dpr)) {
       this._resizeCanvas();
@@ -1867,9 +1875,15 @@ export class WaveDashWindowController {
       if (titleEl && titleEl.textContent !== node.title) {
         titleEl.textContent = node.title || "Tab";
       }
-      const domText = node.kind === "shadow" ? `shadow · ${extractDomain(node.url)}` : extractDomain(node.url);
+      const rawDomain = extractDomain(node.url);
+      const domText =
+        node.kind === "shadow"
+          ? `shadow · ${rawDomain}`
+          : rawDomain && rawDomain !== "about:blank"
+            ? rawDomain
+            : "";
       if (domainEl && domainEl.textContent !== domText) {
-        domainEl.textContent = domText || "tab";
+        domainEl.textContent = domText;
       }
       if (thumbImg && thumbWrap) {
         const thumbSrc = node.kind === "shadow" ? "" : this._getThumbnailSrc(node);
