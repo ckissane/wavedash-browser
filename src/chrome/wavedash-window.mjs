@@ -83,6 +83,9 @@ export class WaveDashWindowController {
     this._bgPhysicsTimer = null;
     this._saveTimer = null;
     this._morphTimer = null;
+    this._portalAnim = null;
+    this._overviewAnim = null;
+    this._morphSeq = 0;
     this._nextTabCounter = 1;
     this._pendingParentOverride = undefined; // undefined = auto, null = root, string = explicit parentId
     this._dragState = null;
@@ -183,6 +186,7 @@ export class WaveDashWindowController {
       "wavedash-pills-layer",
       "wavedash-controls-top",
       "wavedash-overview",
+      "wavedash-morph-portal",
     ]) {
       doc.getElementById(staleId)?.remove();
     }
@@ -348,6 +352,13 @@ export class WaveDashWindowController {
 
     this.overviewEl.append(this.overviewCanvas, this.overviewNodesEl, hudTop, commandBar);
     host.appendChild(this.overviewEl);
+
+    // 5. GPU-composited Morph Portal (hotswaps live webview <-> thumbnail card during transitions)
+    this.morphPortal = makeEl(doc, "canvas", {
+      id: "wavedash-morph-portal",
+      "data-visible": "false",
+    });
+    host.appendChild(this.morphPortal);
 
     this._addListener(toggleBmBtn, "click", () => {
       this.showBookmarks = !this.showBookmarks;
@@ -905,15 +916,26 @@ export class WaveDashWindowController {
     return aspect;
   }
 
-  _clearMorphTimer() {
+  _clearMorphAnimations() {
     if (this._morphTimer) {
       this.win.clearTimeout(this._morphTimer);
       this._morphTimer = null;
     }
+    try {
+      this._portalAnim?.cancel();
+    } catch {
+      // ignore
+    }
+    try {
+      this._overviewAnim?.cancel();
+    } catch {
+      // ignore
+    }
+    this._portalAnim = null;
+    this._overviewAnim = null;
   }
 
-  _applyMorphVarsForCard(nodeId) {
-    const root = this.doc.documentElement;
+  _measureCardTransform(nodeId) {
     const { w, h } = this._getViewportRect();
     const vpCenterX = BEZEL_X + w / 2;
     const vpCenterY = BEZEL_Y + h / 2;
@@ -944,86 +966,181 @@ export class WaveDashWindowController {
     }
 
     const radius = Math.round(10 / Math.max(0.08, Math.min(sx, sy)));
-    root.style.setProperty("--wd-zoom-tx", `${tx.toFixed(1)}px`);
-    root.style.setProperty("--wd-zoom-ty", `${ty.toFixed(1)}px`);
-    root.style.setProperty("--wd-zoom-sx", sx.toFixed(4));
-    root.style.setProperty("--wd-zoom-sy", sy.toFixed(4));
-    root.style.setProperty("--wd-zoom-radius", `${radius}px`);
+    return {
+      tx,
+      ty,
+      sx,
+      sy,
+      radius,
+      cardTransform: `translate3d(${tx.toFixed(1)}px, ${ty.toFixed(1)}px, 0px) scale(${sx.toFixed(4)}, ${sy.toFixed(4)})`,
+      fullTransform: "translate3d(0px, 0px, 0px) scale(1, 1)",
+    };
+  }
+
+  _drawCover(ctx, source, dstW, dstH) {
+    const srcW = source.width || source.naturalWidth || dstW;
+    const srcH = source.height || source.naturalHeight || dstH;
+    ctx.fillStyle = "#14161b";
+    ctx.fillRect(0, 0, dstW, dstH);
+    if (srcW <= 0 || srcH <= 0) return;
+
+    const srcAspect = srcW / srcH;
+    const dstAspect = dstW / Math.max(1, dstH);
+    let sx = 0;
+    let sy = 0;
+    let sw = srcW;
+    let sh = srcH;
+    if (srcAspect > dstAspect) {
+      sw = srcH * dstAspect;
+      sx = (srcW - sw) / 2;
+    } else {
+      sh = srcW / dstAspect;
+    }
+    ctx.drawImage(source, sx, sy, sw, sh, 0, 0, dstW, dstH);
+  }
+
+  _paintPortalFallback(node) {
+    const portal = this.morphPortal;
+    if (!portal) return;
+    const { w, h } = this._getViewportRect();
+    const pw = Math.max(320, Math.min(960, Math.round(w * 0.6)));
+    const ph = Math.max(200, Math.min(640, Math.round(h * 0.6)));
+    portal.width = pw;
+    portal.height = ph;
+    const ctx = portal.getContext("2d");
+
+    const grad = ctx.createLinearGradient(0, 0, pw, ph);
+    grad.addColorStop(0, "#1f242e");
+    grad.addColorStop(1, "#13161c");
+    ctx.fillStyle = grad;
+    ctx.fillRect(0, 0, pw, ph);
+
+    const label = node?.title || extractDomain(node?.url || "") || "WaveDash";
+    ctx.fillStyle = "rgba(232, 238, 248, 0.72)";
+    ctx.font = "600 18px -apple-system, BlinkMacSystemFont, system-ui, sans-serif";
+    ctx.textAlign = "center";
+    ctx.textBaseline = "middle";
+    ctx.fillText(label.slice(0, 48), pw / 2, ph / 2);
+  }
+
+  _paintPortalFromBitmap(bitmap) {
+    const portal = this.morphPortal;
+    if (!portal || !bitmap) return false;
+    const { w, h } = this._getViewportRect();
+    const pw = Math.max(320, Math.min(1120, Math.round(w * 0.75)));
+    const ph = Math.max(200, Math.min(760, Math.round(h * 0.75)));
+    portal.width = pw;
+    portal.height = ph;
+    const ctx = portal.getContext("2d");
+    this._drawCover(ctx, bitmap, pw, ph);
+    return true;
+  }
+
+  _paintPortalForNode(nodeId) {
+    const portal = this.morphPortal;
+    if (!portal) return;
+    const node = this.graph.nodes.get(nodeId || this.graph.activeTabId);
+
+    // 1. Prefer already-loaded <img> from the card itself (instant, synchronous!)
+    const cardEl = this._bubbleEls.get(nodeId || this.graph.activeTabId);
+    const thumbImg = cardEl?.querySelector(".wd-card-thumb-img");
+    if (thumbImg && thumbImg.complete && thumbImg.naturalWidth > 0) {
+      const { w, h } = this._getViewportRect();
+      const pw = Math.max(320, Math.min(960, Math.round(w * 0.6)));
+      const ph = Math.max(200, Math.min(640, Math.round(h * 0.6)));
+      portal.width = pw;
+      portal.height = ph;
+      const ctx = portal.getContext("2d");
+      try {
+        this._drawCover(ctx, thumbImg, pw, ph);
+        return;
+      } catch {
+        // fall through
+      }
+    }
+
+    // 2. Fallback clean dark card preview
+    this._paintPortalFallback(node);
+  }
+
+  /**
+   * Captures the live scrolled webpage viewport using Firefox 162's browser.drawSnapshot.
+   * Returns the ImageBitmap (caller must close or let us close if keepBitmap=false).
+   */
+  async _snapshotBrowser(tab, { scaleTargetWidth = 760, timeoutMs = 160 } = {}) {
+    if (this._destroyed || !tab || !tab.linkedBrowser) return null;
+    const browser = tab.linkedBrowser;
+    if (typeof browser.drawSnapshot !== "function") return null;
+
+    const { w, h } = this._getViewportRect();
+    const bw = Math.max(320, Math.round(browser.clientWidth || w));
+    const bh = Math.max(200, Math.round(browser.clientHeight || h));
+    const scale = Math.max(0.25, Math.min(1.0, scaleTargetWidth / bw));
+
+    try {
+      const snapPromise = browser.drawSnapshot(0, 0, bw, bh, scale, "#14161b", false);
+      const timeoutPromise = new Promise((resolve) =>
+        this.win.setTimeout(() => resolve(null), timeoutMs)
+      );
+      const bitmap = await Promise.race([snapPromise, timeoutPromise]);
+      return bitmap || null;
+    } catch {
+      return null;
+    }
   }
 
   async _captureTabThumbnail(tab, force = false) {
-    if (this._destroyed || !tab || !tab.linkedBrowser) return;
+    if (this._destroyed || !tab || !tab.linkedBrowser) return null;
     const id = this._ensureTabId(tab);
     let url = "";
     try {
       url = tab.linkedBrowser.currentURI?.spec || "";
     } catch {
-      return;
+      return null;
     }
-    if (!url || url === "about:blank") return;
+    if (!url || url === "about:blank") return null;
 
     const existing = this._thumbCache.get(id);
     if (!force && existing && existing.url === url && Date.now() - existing.ts < 8000) {
-      return;
+      return existing.src;
     }
 
-    try {
-      const wg = tab.linkedBrowser.browsingContext?.currentWindowGlobal;
-      if (!wg || typeof wg.drawSnapshot !== "function") return;
-      const bw = Math.max(320, Math.min(1600, tab.linkedBrowser.clientWidth || 1280));
-      const bh = Math.max(200, Math.min(1000, tab.linkedBrowser.clientHeight || 800));
-      const rect = new this.win.DOMRect(0, 0, bw, bh);
-      const scale = Math.min(0.32, 320 / bw);
-      const bitmap = await wg.drawSnapshot(rect, scale, "rgb(20, 22, 27)");
-      if (!bitmap || this._destroyed) return;
+    const bitmap = await this._snapshotBrowser(tab, { scaleTargetWidth: 420, timeoutMs: 220 });
+    if (!bitmap || this._destroyed) return null;
 
-      const aspect = this._syncThumbAspect();
-      const targetW = 280;
-      const targetH = Math.max(120, Math.round(targetW / aspect));
-      if (!this._thumbCanvas) {
-        this._thumbCanvas = makeEl(this.doc, "canvas", {
-          width: String(targetW),
-          height: String(targetH),
-        });
-      } else if (this._thumbCanvas.width !== targetW || this._thumbCanvas.height !== targetH) {
-        this._thumbCanvas.width = targetW;
-        this._thumbCanvas.height = targetH;
-      }
+    const dataUrl = this._storeBitmapAsThumb(id, url, bitmap);
+    bitmap.close?.();
+    return dataUrl;
+  }
 
-      const c = this._thumbCanvas;
-      const ctx = c.getContext("2d");
-      ctx.fillStyle = "#14161b";
-      ctx.fillRect(0, 0, c.width, c.height);
-
-      // Cover-fit preserving aspect ratio from top of page
-      const srcAspect = bitmap.width / Math.max(1, bitmap.height);
-      const dstAspect = c.width / c.height;
-      let sx = 0;
-      let sy = 0;
-      let sw = bitmap.width;
-      let sh = bitmap.height;
-      if (srcAspect > dstAspect) {
-        sw = bitmap.height * dstAspect;
-        sx = (bitmap.width - sw) / 2;
-      } else {
-        sh = bitmap.width / dstAspect;
-      }
-      ctx.drawImage(bitmap, sx, sy, sw, sh, 0, 0, c.width, c.height);
-      bitmap.close?.();
-
-      const dataUrl = c.toDataURL("image/jpeg", 0.8);
-      this._thumbCache.set(id, { url, src: dataUrl, ts: Date.now() });
-
-      // Update live card thumbnail immediately if overview is open
-      const cardEl = this._bubbleEls.get(id);
-      const thumbImg = cardEl?.querySelector(".wd-card-thumb-img");
-      if (thumbImg) {
-        thumbImg.dataset.thumbSrc = dataUrl;
-        thumbImg.setAttribute("src", dataUrl);
-      }
-    } catch {
-      // Fall back silently to PageThumbs or domain preview
+  _storeBitmapAsThumb(id, url, bitmap) {
+    const aspect = this._syncThumbAspect();
+    const targetW = 320;
+    const targetH = Math.max(120, Math.round(targetW / aspect));
+    if (!this._thumbCanvas) {
+      this._thumbCanvas = makeEl(this.doc, "canvas", {
+        width: String(targetW),
+        height: String(targetH),
+      });
+    } else if (this._thumbCanvas.width !== targetW || this._thumbCanvas.height !== targetH) {
+      this._thumbCanvas.width = targetW;
+      this._thumbCanvas.height = targetH;
     }
+
+    const ctx = this._thumbCanvas.getContext("2d");
+    this._drawCover(ctx, bitmap, this._thumbCanvas.width, this._thumbCanvas.height);
+
+    const dataUrl = this._thumbCanvas.toDataURL("image/jpeg", 0.82);
+    this._thumbCache.set(id, { url, src: dataUrl, ts: Date.now() });
+
+    const cardEl = this._bubbleEls.get(id);
+    const thumbImg = cardEl?.querySelector(".wd-card-thumb-img");
+    if (thumbImg) {
+      thumbImg.dataset.thumbSrc = dataUrl;
+      thumbImg.setAttribute("src", dataUrl);
+      cardEl?.querySelector(".wd-card-thumb")?.setAttribute("data-has-thumb", "true");
+    }
+    return dataUrl;
   }
 
   _getThumbnailSrc(node) {
@@ -1047,76 +1164,189 @@ export class WaveDashWindowController {
 
   openOverview() {
     if (this.overviewOpen) return;
-    this._clearMorphTimer();
+    this._clearMorphAnimations();
+    const seq = ++this._morphSeq;
     this.overviewOpen = true;
     this.filterQuery = "";
     if (this.overviewInput) this.overviewInput.value = "";
 
     const root = this.doc.documentElement;
     this._syncThumbAspect();
-
-    // Capture a fresh live thumbnail of the active tab right as we zoom out
-    if (this.gBrowser?.selectedTab) {
-      this._captureTabThumbnail(this.gBrowser.selectedTab, true);
-    }
-
     this.graph.recomputeSemantics();
     this._centerCameraOnActive();
     this._resizeCanvas();
 
-    // 1. Place overview temporarily at scale(1) hidden to render & measure exact thumbnail rect
-    root.setAttribute("data-wavedash-morph", "measuring");
-    this._renderOverviewFrame();
-    this._applyMorphVarsForCard(this.graph.activeTabId);
-
-    // 2. Snap overview to scale(1.12) starting state with no transition, force reflow, then play FLIP morph
-    root.setAttribute("data-wavedash-morph", "entering-prep");
-    void this.overviewEl.offsetWidth;
-
+    // Mark overview open for state consistency, keeping overview invisible while snapshot captures
     root.setAttribute("data-wavedash-overview", "open");
-    root.setAttribute("data-wavedash-morph", "entering");
+    root.setAttribute("data-wavedash-morph", "entering-prep");
 
-    // Finish morph after 330ms and start live FDL physics loop
-    this._morphTimer = this.win.setTimeout(() => {
-      this._morphTimer = null;
-      if (this._destroyed || !this.overviewOpen) return;
-      root.setAttribute("data-wavedash-morph", "idle");
-      this._startOverviewLoop();
-      this.overviewInput?.focus();
-    }, 330);
+    // Pre-render the FDL so active card & its .wd-card-thumb exist for exact measurement
+    this._renderOverviewFrame();
+
+    const activeTab = this.gBrowser?.selectedTab;
+    const activeId = this.graph.activeTabId;
+    const activeUrl = activeTab?.linkedBrowser?.currentURI?.spec || "";
+
+    // Hotswap sequence: snapshot live webview -> swap to morph portal -> shrink into thumbnail card!
+    (async () => {
+      const bitmap = activeTab
+        ? await this._snapshotBrowser(activeTab, { scaleTargetWidth: 880, timeoutMs: 140 })
+        : null;
+      if (this._destroyed || seq !== this._morphSeq || !this.overviewOpen) {
+        bitmap?.close?.();
+        return;
+      }
+
+      if (bitmap) {
+        this._paintPortalFromBitmap(bitmap);
+        if (activeId) {
+          this._storeBitmapAsThumb(activeId, activeUrl, bitmap);
+        }
+        bitmap.close?.();
+      } else {
+        this._paintPortalForNode(activeId);
+      }
+
+      // 1. Hotswap: show pixel-identical snapshot portal over #browser and hide real #browser underneath
+      this.morphPortal.setAttribute("data-visible", "true");
+      root.setAttribute("data-wavedash-browser-hidden", "true");
+      root.setAttribute("data-wavedash-morph", "entering");
+
+      // 2. Measure exact resting screen rect of the active card's thumbnail
+      const morph = this._measureCardTransform(activeId);
+
+      // 3. Animate portal shrinking pixel-for-pixel from full viewport into thumbnail card
+      const easing = "cubic-bezier(0.22, 1, 0.36, 1)";
+      const duration = 340;
+
+      if (typeof this.morphPortal.animate === "function") {
+        this._portalAnim = this.morphPortal.animate(
+          [
+            {
+              transform: morph.fullTransform,
+              borderRadius: "16px",
+              opacity: 1,
+            },
+            {
+              transform: morph.cardTransform,
+              borderRadius: `${morph.radius}px`,
+              opacity: 1,
+              offset: 0.84,
+            },
+            {
+              transform: morph.cardTransform,
+              borderRadius: `${morph.radius}px`,
+              opacity: 0,
+            },
+          ],
+          { duration, easing, fill: "forwards" }
+        );
+      }
+
+      if (typeof this.overviewEl.animate === "function") {
+        this._overviewAnim = this.overviewEl.animate(
+          [
+            { transform: "scale(1.08)", opacity: 0 },
+            { transform: "scale(1)", opacity: 1 },
+          ],
+          { duration: 300, easing, fill: "forwards" }
+        );
+      }
+
+      this._morphTimer = this.win.setTimeout(() => {
+        this._morphTimer = null;
+        if (this._destroyed || seq !== this._morphSeq || !this.overviewOpen) return;
+        this._clearMorphAnimations();
+        this.morphPortal.setAttribute("data-visible", "false");
+        root.setAttribute("data-wavedash-morph", "idle");
+        this._startOverviewLoop();
+        this.overviewInput?.focus();
+      }, duration + 15);
+    })();
   }
 
   closeOverview(targetNodeId = null, beforeExpand = null) {
     if (!this.overviewOpen) return;
-    this._clearMorphTimer();
+    this._clearMorphAnimations();
+    const seq = ++this._morphSeq;
     this._stopOverviewLoop();
 
     const root = this.doc.documentElement;
-    const browserEl = this.doc.getElementById("browser");
+    const nodeId = targetNodeId || this.graph.activeTabId;
 
-    // 1. Measure exact clicked/active thumbnail rectangle while overview is still at scale(1)
-    this._applyMorphVarsForCard(targetNodeId || this.graph.activeTabId);
+    // 1. Measure the exact clicked/active thumbnail rectangle while overview is still visible at scale(1)
+    const morph = this._measureCardTransform(nodeId);
+
+    // 2. Paint that card's thumbnail into the hotswap portal BEFORE switching tabs
+    this._paintPortalForNode(nodeId);
 
     this.overviewOpen = false;
+    root.setAttribute("data-wavedash-morph", "leaving");
+    root.setAttribute("data-wavedash-browser-hidden", "true");
+    this.morphPortal.setAttribute("data-visible", "true");
 
-    // 2. Snap #browser onto the exact thumbnail rectangle (0ms)
-    root.setAttribute("data-wavedash-morph", "leaving-prep");
+    // 3. Switch Firefox's real tab underneath while the portal covers the transition
     if (typeof beforeExpand === "function") {
       beforeExpand();
     }
-    if (browserEl) void browserEl.offsetWidth;
 
-    // 3. Expand #browser seamlessly from the thumbnail rectangle to full window
+    const easing = "cubic-bezier(0.22, 1, 0.36, 1)";
+    const duration = 320;
+
+    // 4. Animate portal expanding seamlessly from exact thumbnail card -> full webpage window
+    if (typeof this.morphPortal.animate === "function") {
+      this._portalAnim = this.morphPortal.animate(
+        [
+          {
+            transform: morph.cardTransform,
+            borderRadius: `${morph.radius}px`,
+            opacity: 1,
+          },
+          {
+            transform: morph.fullTransform,
+            borderRadius: "16px",
+            opacity: 1,
+          },
+        ],
+        { duration, easing, fill: "forwards" }
+      );
+    }
+
+    if (typeof this.overviewEl.animate === "function") {
+      this._overviewAnim = this.overviewEl.animate(
+        [
+          { transform: "scale(1)", opacity: 1 },
+          { transform: "scale(1.08)", opacity: 0 },
+        ],
+        { duration: 240, easing, fill: "forwards" }
+      );
+    }
+
     root.setAttribute("data-wavedash-overview", "closed");
-    root.setAttribute("data-wavedash-morph", "leaving");
-
     this._renderBezelPills();
 
+    // 5. Hotswap back to the live interactive #browser once the portal reaches full window
     this._morphTimer = this.win.setTimeout(() => {
-      this._morphTimer = null;
-      if (this._destroyed || this.overviewOpen) return;
-      root.setAttribute("data-wavedash-morph", "idle");
-    }, 330);
+      if (this._destroyed || seq !== this._morphSeq || this.overviewOpen) return;
+      root.setAttribute("data-wavedash-browser-hidden", "false");
+
+      if (typeof this.morphPortal.animate === "function") {
+        const fade = this.morphPortal.animate([{ opacity: 1 }, { opacity: 0 }], {
+          duration: 75,
+          easing: "ease-out",
+          fill: "forwards",
+        });
+        this._portalAnim = fade;
+      }
+
+      this._morphTimer = this.win.setTimeout(() => {
+        this._morphTimer = null;
+        if (this._destroyed || seq !== this._morphSeq || this.overviewOpen) return;
+        this._clearMorphAnimations();
+        this.morphPortal.setAttribute("data-visible", "false");
+        root.setAttribute("data-wavedash-morph", "idle");
+      }, 85);
+    }, duration);
   }
 
   _submitOverviewCommand(asRoot = false) {
@@ -1508,7 +1738,7 @@ export class WaveDashWindowController {
   destroy() {
     this._destroyed = true;
     this._stopOverviewLoop();
-    this._clearMorphTimer();
+    this._clearMorphAnimations();
     if (this._bgPhysicsTimer) this.win.clearInterval(this._bgPhysicsTimer);
     if (this._saveTimer) this.win.clearTimeout(this._saveTimer);
 
@@ -1519,6 +1749,7 @@ export class WaveDashWindowController {
     this.pillsLayer?.remove();
     this.controlsTop?.remove();
     this.overviewEl?.remove();
+    this.morphPortal?.remove();
 
     if (this._loadedSheetUri) {
       try {
@@ -1534,5 +1765,6 @@ export class WaveDashWindowController {
     root.removeAttribute("data-wavedash-mode");
     root.removeAttribute("data-wavedash-overview");
     root.removeAttribute("data-wavedash-morph");
+    root.removeAttribute("data-wavedash-browser-hidden");
   }
 }
