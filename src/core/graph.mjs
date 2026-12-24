@@ -76,7 +76,7 @@ export class WaveDashGraph {
       vy: 0,
       pinned: false,
       clusterId: null,
-      clusterColor: "#68d354",
+      clusterColor: "#8aa8d6",
       clusterLabel: "",
       visitCount: 1,
       createdAt: Date.now(),
@@ -315,7 +315,15 @@ export class WaveDashGraph {
     );
   }
 
-  computeBezelLayout({ width, height, bezelSize = 64, includeBookmarks = false, includeShadow = true }) {
+  computeBezelLayout({
+    width,
+    height,
+    bezelSize = 48,
+    bezelX = null,
+    bezelY = null,
+    includeBookmarks = false,
+    includeShadow = true,
+  }) {
     if (this.semanticsDirty) {
       this.recomputeSemantics();
     }
@@ -325,6 +333,8 @@ export class WaveDashGraph {
       width,
       height,
       bezelSize,
+      bezelX,
+      bezelY,
       includeBookmarks,
       includeShadow,
     });

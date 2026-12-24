@@ -47,16 +47,16 @@ const TOPIC_HINTS = {
 };
 
 const CLUSTER_PALETTE = [
-  "#68d354", // WaveDash neon green
-  "#4fd1c5", // Teal
-  "#63b3ed", // Sky blue
-  "#f6ad55", // Warm amber
-  "#fc8181", // Coral
-  "#b794f4", // Lavender
-  "#f687b3", // Rose
-  "#9ae6b4", // Mint
-  "#fbd38d", // Gold
-  "#76e4f7", // Cyan
+  "#8aa8d6", // Steel blue
+  "#b39ddb", // Soft violet
+  "#d99b82", // Warm terracotta
+  "#7cb2c9", // Slate cyan
+  "#d492aa", // Dusty rose
+  "#c9b27c", // Muted sand
+  "#96a4c4", // Periwinkle
+  "#c49ad6", // Orchid
+  "#b8a596", // Warm taupe
+  "#8fa3b8", // Cool pewter
 ];
 
 function simpleStem(token) {

@@ -11,7 +11,8 @@ import { WaveDashGraph } from "resource://wavedash/core/graph.mjs";
 import { extractDomain } from "resource://wavedash/core/semantics.mjs";
 
 const HTML_NS = "http://www.w3.org/1999/xhtml";
-const BEZEL_SIZE = 64;
+const BEZEL_X = 32;
+const BEZEL_Y = 48;
 
 function getPlacesUtils() {
   try {
@@ -294,16 +295,16 @@ export class WaveDashWindowController {
     legendPill.appendChild(makeEl(doc, "span", {}, "WaveDash Tab Graph"));
     const legendRow = makeEl(doc, "span", { class: "wd-legend" });
     const legendItems = [
-      { label: "Tree", bg: "#68d354" },
-      { label: "Visit Flow", bg: "#f6ad55" },
-      { label: "Bookmarks", bg: "#90cdf4" },
-      { label: "Shadow Links", bg: "rgba(122,217,94,0.6)", dashed: true },
+      { label: "Tree", bg: "#8aa8d6" },
+      { label: "Visit Flow", bg: "#e2b487" },
+      { label: "Bookmarks", bg: "#b39ddb" },
+      { label: "Shadow Links", bg: "rgba(186, 200, 224, 0.35)", dashed: true },
     ];
     for (const item of legendItems) {
       const wrap = makeEl(doc, "span");
       const dot = makeEl(doc, "i", { class: "wd-legend-dot" });
       dot.style.background = item.bg;
-      if (item.dashed) dot.style.border = "1px dashed #9af080";
+      if (item.dashed) dot.style.border = "1px dashed rgba(210, 220, 240, 0.8)";
       wrap.append(dot, doc.createTextNode(item.label));
       legendRow.appendChild(wrap);
     }
@@ -709,7 +710,8 @@ export class WaveDashWindowController {
     const layout = this.graph.computeBezelLayout({
       width,
       height,
-      bezelSize: BEZEL_SIZE,
+      bezelX: BEZEL_X,
+      bezelY: BEZEL_Y,
       includeBookmarks: false,
       includeShadow: this.showShadows,
     });
@@ -738,15 +740,15 @@ export class WaveDashWindowController {
 
       if (pill.edge === "top") {
         el.style.left = `${pill.edgePos}px`;
-        el.style.top = `${BEZEL_SIZE / 2}px`;
+        el.style.top = `${BEZEL_Y / 2}px`;
       } else if (pill.edge === "bottom") {
         el.style.left = `${pill.edgePos}px`;
-        el.style.top = `${height - BEZEL_SIZE / 2}px`;
+        el.style.top = `${height - BEZEL_Y / 2}px`;
       } else if (pill.edge === "left") {
-        el.style.left = `${BEZEL_SIZE / 2}px`;
+        el.style.left = `${BEZEL_X / 2}px`;
         el.style.top = `${pill.edgePos}px`;
       } else if (pill.edge === "right") {
-        el.style.left = `${width - BEZEL_SIZE / 2}px`;
+        el.style.left = `${width - BEZEL_X / 2}px`;
         el.style.top = `${pill.edgePos}px`;
       }
 
@@ -844,8 +846,8 @@ export class WaveDashWindowController {
      ======================================================================== */
 
   _getViewportRect() {
-    const w = Math.max(200, (this.win.innerWidth || 1280) - BEZEL_SIZE * 2);
-    const h = Math.max(160, (this.win.innerHeight || 800) - BEZEL_SIZE * 2);
+    const w = Math.max(200, (this.win.innerWidth || 1280) - BEZEL_X * 2);
+    const h = Math.max(160, (this.win.innerHeight || 800) - BEZEL_Y * 2);
     return { w, h };
   }
 
@@ -1150,14 +1152,14 @@ export class WaveDashWindowController {
       ctx.lineTo(p2.x, p2.y);
 
       if (edge.kind === "shadow") {
-        ctx.strokeStyle = "rgba(122, 217, 94, 0.42)";
+        ctx.strokeStyle = "rgba(186, 202, 228, 0.36)";
         ctx.lineWidth = 1.4;
         ctx.setLineDash([4, 5]);
         ctx.stroke();
         ctx.setLineDash([]);
       } else {
-        ctx.strokeStyle = "rgba(104, 211, 84, 0.72)";
-        ctx.lineWidth = 2.2;
+        ctx.strokeStyle = "rgba(154, 180, 218, 0.68)";
+        ctx.lineWidth = 2.1;
         ctx.stroke();
 
         // Directional arrowhead pointing from parent -> child
@@ -1170,7 +1172,7 @@ export class WaveDashWindowController {
         ctx.lineTo(ax - Math.cos(angle - 0.45) * 9, ay - Math.sin(angle - 0.45) * 9);
         ctx.lineTo(ax - Math.cos(angle + 0.45) * 9, ay - Math.sin(angle + 0.45) * 9);
         ctx.closePath();
-        ctx.fillStyle = "rgba(104, 211, 84, 0.9)";
+        ctx.fillStyle = "rgba(176, 200, 236, 0.88)";
         ctx.fill();
       }
     }
@@ -1190,7 +1192,7 @@ export class WaveDashWindowController {
       const pt = this._worldToScreen(node.x, node.y);
       el.style.left = `${pt.x}px`;
       el.style.top = `${pt.y}px`;
-      el.style.setProperty("--wd-cluster-color", node.clusterColor || "#68d354");
+      el.style.setProperty("--wd-cluster-color", node.clusterColor || "#8aa8d6");
       el.setAttribute("data-active", String(node.id === this.graph.activeTabId));
 
       const matches =

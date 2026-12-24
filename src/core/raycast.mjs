@@ -7,22 +7,30 @@
  * whenever a closer node occupies the same interval on that edge.
  */
 
-export function estimatePillLength(title, { minLength = 108, maxLength = 178 } = {}) {
+export function estimatePillLength(title, { minLength = 94, maxLength = 156 } = {}) {
   const clean = (title || "Tab").trim();
-  const est = 46 + Math.min(clean.length, 22) * 6.4;
+  const est = 40 + Math.min(clean.length, 20) * 5.8;
   return Math.max(minLength, Math.min(maxLength, Math.round(est)));
 }
 
 /**
  * Intersect a ray from center (cx, cy) along direction (dx, dy)
- * with the inner viewport rectangle [bezel, width - bezel] x [bezel, height - bezel].
+ * with the inner viewport rectangle [bezelX, width - bezelX] x [bezelY, height - bezelY].
  * Returns { edge: "top"|"right"|"bottom"|"left", x, y, edgePos, angle }.
  */
-export function raycastToEdge(dx, dy, width, height, bezelSize = 64) {
+export function raycastToEdge(dx, dy, width, height, bezelSize = 64, bezelYOverride = null) {
+  const bezelX = typeof bezelSize === "object" ? bezelSize.x : bezelSize;
+  const bezelY =
+    typeof bezelSize === "object"
+      ? bezelSize.y
+      : bezelYOverride !== null
+        ? bezelYOverride
+        : bezelSize;
+
   const cx = width / 2;
   const cy = height / 2;
-  const halfW = Math.max(40, width / 2 - bezelSize);
-  const halfH = Math.max(40, height / 2 - bezelSize);
+  const halfW = Math.max(40, width / 2 - bezelX);
+  const halfH = Math.max(40, height / 2 - bezelY);
 
   // Fallback direction if node sits exactly on origin
   const dirX = Math.abs(dx) < 1e-6 && Math.abs(dy) < 1e-6 ? 0 : dx;
@@ -40,7 +48,7 @@ export function raycastToEdge(dx, dy, width, height, bezelSize = 64) {
     const edge = dirX > 0 ? "right" : "left";
     return {
       edge,
-      x: edge === "left" ? bezelSize / 2 : width - bezelSize / 2,
+      x: edge === "left" ? bezelX / 2 : width - bezelX / 2,
       y: hitY,
       edgePos: hitY,
       angle,
@@ -51,7 +59,7 @@ export function raycastToEdge(dx, dy, width, height, bezelSize = 64) {
   return {
     edge,
     x: hitX,
-    y: edge === "top" ? bezelSize / 2 : height - bezelSize / 2,
+    y: edge === "top" ? bezelY / 2 : height - bezelY / 2,
     edgePos: hitX,
     angle,
   };
@@ -72,12 +80,16 @@ export function computeBezelRaycast({
   activeNodeId,
   width,
   height,
-  bezelSize = 64,
-  pillGap = 12,
-  cornerPadding = 22,
+  bezelSize = 48,
+  bezelX = null,
+  bezelY = null,
+  pillGap = 10,
+  cornerPadding = 16,
   includeBookmarks = false,
   includeShadow = true,
 }) {
+  const bx = bezelX ?? bezelSize;
+  const by = bezelY ?? bezelSize;
   const list = Array.isArray(nodes) ? nodes : [...nodes.values()];
   const active = list.find((n) => n.id === activeNodeId) || null;
   const originX = active ? active.x : 0;
@@ -102,16 +114,17 @@ export function computeBezelRaycast({
       dist = 0.01;
     }
 
-    const hit = raycastToEdge(dx, dy, width, height, bezelSize);
+    const hit = raycastToEdge(dx, dy, width, height, bx, by);
     const pillLength = estimatePillLength(node.title, {
-      minLength: node.kind === "tab" ? 112 : 98,
-      maxLength: node.kind === "tab" ? 182 : 158,
+      minLength: node.kind === "tab" ? 96 : 86,
+      maxLength: node.kind === "tab" ? 160 : 140,
     });
 
     const isHorizontal = hit.edge === "top" || hit.edge === "bottom";
     const axisLen = isHorizontal ? width : height;
-    const minCoord = bezelSize + cornerPadding + pillLength / 2;
-    const maxCoord = Math.max(minCoord, axisLen - bezelSize - cornerPadding - pillLength / 2);
+    const edgeInset = isHorizontal ? bx : by;
+    const minCoord = edgeInset + cornerPadding + pillLength / 2;
+    const maxCoord = Math.max(minCoord, axisLen - edgeInset - cornerPadding - pillLength / 2);
     const clampedPos = Math.max(minCoord, Math.min(maxCoord, hit.edgePos));
 
     // Slight kind tie-breaker only when distances are virtually identical
@@ -167,7 +180,7 @@ export function computeBezelRaycast({
       url: cand.node.url,
       title: cand.node.title,
       favicon: cand.node.favicon || "",
-      clusterColor: cand.node.clusterColor || "#68d354",
+      clusterColor: cand.node.clusterColor || "#8aa8d6",
       clusterLabel: cand.node.clusterLabel || "",
       edge: cand.edge,
       edgePos: cand.edgePos,
