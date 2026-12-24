@@ -214,7 +214,7 @@ function runSmokeTest(win, controller) {
     assertCheck("pills layer mounted", Boolean(doc.getElementById("wavedash-pills-layer")));
     assertCheck("controls top mounted", Boolean(doc.getElementById("wavedash-controls-top")));
     assertCheck("overview mounted", Boolean(doc.getElementById("wavedash-overview")));
-    assertCheck("morph portal mounted", Boolean(doc.getElementById("wavedash-morph-portal")));
+    assertCheck("world stage mounted", Boolean(doc.getElementById("wavedash-world-stage")));
 
     // Toggle Mode 1 -> Mode 2 -> Mode 1
     controller.toggleMode();

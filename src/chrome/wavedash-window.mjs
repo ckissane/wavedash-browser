@@ -80,11 +80,9 @@ export class WaveDashWindowController {
     this._thumbCanvas = null;
     this._cleanups = [];
     this._rafId = null;
+    this._zoomRafId = null;
     this._bgPhysicsTimer = null;
     this._saveTimer = null;
-    this._morphTimer = null;
-    this._portalAnim = null;
-    this._overviewAnim = null;
     this._morphSeq = 0;
     this._nextTabCounter = 1;
     this._pendingParentOverride = undefined; // undefined = auto, null = root, string = explicit parentId
@@ -307,8 +305,10 @@ export class WaveDashWindowController {
 
     // 4. Force-Directed Layout Overview (Ctrl+T / Cmd+T)
     this.overviewEl = makeEl(doc, "div", { id: "wavedash-overview" });
+    this.worldStageEl = makeEl(doc, "div", { id: "wavedash-world-stage" });
     this.overviewCanvas = makeEl(doc, "canvas", { id: "wavedash-overview-canvas" });
     this.overviewNodesEl = makeEl(doc, "div", { id: "wavedash-overview-nodes" });
+    this.worldStageEl.append(this.overviewCanvas, this.overviewNodesEl);
 
     const hudTop = makeEl(doc, "div", { class: "wd-overview-hud-top" });
     const legendPill = makeEl(doc, "div", { class: "wd-hud-pill" });
@@ -350,15 +350,8 @@ export class WaveDashWindowController {
     const goBtn = makeEl(doc, "button", { class: "wd-ctrl-btn wd-accent", type: "submit" }, "Open ↵");
     commandBar.append(this.overviewInput, goBtn);
 
-    this.overviewEl.append(this.overviewCanvas, this.overviewNodesEl, hudTop, commandBar);
+    this.overviewEl.append(this.worldStageEl, hudTop, commandBar);
     host.appendChild(this.overviewEl);
-
-    // 5. GPU-composited Morph Portal (hotswaps live webview <-> thumbnail card during transitions)
-    this.morphPortal = makeEl(doc, "canvas", {
-      id: "wavedash-morph-portal",
-      "data-visible": "false",
-    });
-    host.appendChild(this.morphPortal);
 
     this._addListener(toggleBmBtn, "click", () => {
       this.showBookmarks = !this.showBookmarks;
@@ -564,6 +557,7 @@ export class WaveDashWindowController {
         if (!tab) return;
         const info = this._extractTabInfo(tab);
         this.graph.upsertTab(info);
+        this._bubbleEls.get(info.id)?.querySelector(".wd-card-thumb")?.setAttribute("data-has-live", "false");
         if (tab === this.gBrowser.selectedTab) {
           this._updateActiveMeta();
           this._requestActivePageScan();
@@ -917,64 +911,80 @@ export class WaveDashWindowController {
   }
 
   _clearMorphAnimations() {
-    if (this._morphTimer) {
-      this.win.clearTimeout(this._morphTimer);
-      this._morphTimer = null;
+    if (this._zoomRafId !== null) {
+      this.win.cancelAnimationFrame(this._zoomRafId);
+      this._zoomRafId = null;
     }
-    try {
-      this._portalAnim?.cancel();
-    } catch {
-      // ignore
+    if (this.worldStageEl) {
+      this.worldStageEl.style.transform = "";
     }
-    try {
-      this._overviewAnim?.cancel();
-    } catch {
-      // ignore
+    for (const cardEl of this._bubbleEls.values()) {
+      const thumb = cardEl.querySelector(".wd-card-thumb");
+      if (thumb) {
+        thumb.style.borderWidth = "";
+        thumb.style.borderRadius = "";
+        thumb.style.boxShadow = "";
+      }
     }
-    this._portalAnim = null;
-    this._overviewAnim = null;
   }
 
-  _measureCardTransform(nodeId) {
+  _measureCardInStage(nodeId) {
     const { w, h } = this._getViewportRect();
-    const vpCenterX = BEZEL_X + w / 2;
-    const vpCenterY = BEZEL_Y + h / 2;
+    const stageRect = this.worldStageEl.getBoundingClientRect();
+    const stageLeft = stageRect.width > 10 ? stageRect.left : BEZEL_X;
+    const stageTop = stageRect.height > 10 ? stageRect.top : BEZEL_Y;
+    const stageW = stageRect.width > 10 ? stageRect.width : w;
+    const stageH = stageRect.height > 10 ? stageRect.height : h;
 
     const cardEl = this._bubbleEls.get(nodeId || this.graph.activeTabId);
     const thumbEl = cardEl?.querySelector(".wd-card-thumb");
 
-    let tx = 0;
-    let ty = 12;
-    let sx = Math.max(0.08, Math.min(0.24, 198 / Math.max(1, w)));
-    let sy = sx;
+    let thumbX = (stageW - 198) / 2;
+    let thumbY = (stageH - 198 / this._syncThumbAspect()) / 2 + 12;
+    let thumbW = 198;
+    let thumbH = 198 / this._syncThumbAspect();
 
     if (thumbEl) {
-      const rect = thumbEl.getBoundingClientRect();
-      if (rect.width > 16 && rect.height > 12) {
-        tx = rect.left + rect.width / 2 - vpCenterX;
-        ty = rect.top + rect.height / 2 - vpCenterY;
-        sx = Math.max(0.05, Math.min(0.95, rect.width / Math.max(1, w)));
-        sy = Math.max(0.05, Math.min(0.95, rect.height / Math.max(1, h)));
-      }
-    } else {
-      const node = this.graph.nodes.get(nodeId || this.graph.activeTabId);
-      if (node) {
-        const pt = this._worldToScreen(node.x, node.y);
-        tx = pt.x - w / 2;
-        ty = pt.y - h / 2 + 12;
+      const r = thumbEl.getBoundingClientRect();
+      if (r.width > 16 && r.height > 12) {
+        thumbX = r.left - stageLeft;
+        thumbY = r.top - stageTop;
+        thumbW = r.width;
+        thumbH = r.height;
       }
     }
 
-    const radius = Math.round(10 / Math.max(0.08, Math.min(sx, sy)));
-    return {
-      tx,
-      ty,
-      sx,
-      sy,
-      radius,
-      cardTransform: `translate3d(${tx.toFixed(1)}px, ${ty.toFixed(1)}px, 0px) scale(${sx.toFixed(4)}, ${sy.toFixed(4)})`,
-      fullTransform: "translate3d(0px, 0px, 0px) scale(1, 1)",
-    };
+    const tcx = thumbX + thumbW / 2;
+    const tcy = thumbY + thumbH / 2;
+    const zoomFull = Math.max(1.2, Math.min(18, stageW / Math.max(1, thumbW)));
+
+    return { stageW, stageH, thumbX, thumbY, thumbW, thumbH, tcx, tcy, zoomFull, thumbEl };
+  }
+
+  _applyStageZoom(metrics, p) {
+    // p = 0 -> thumbnail fills 100% of viewport; p = 1 -> resting FDL overview (scale = 1)
+    const { stageW, stageH, tcx, tcy, zoomFull, thumbEl } = metrics;
+    const s = Math.pow(zoomFull, 1 - p);
+    const screenCx = (stageW / 2) * (1 - p) + tcx * p;
+    const screenCy = (stageH / 2) * (1 - p) + tcy * p;
+    const tx = screenCx - tcx * s;
+    const ty = screenCy - tcy * s;
+
+    this.worldStageEl.style.transform = `translate3d(${tx.toFixed(2)}px, ${ty.toFixed(2)}px, 0px) scale(${s.toFixed(5)})`;
+
+    // Keep visual corner radius & border weight crisp all the way from 1:1 full window -> FDL card
+    if (thumbEl) {
+      const startRadius = 16 / zoomFull;
+      const curRadius = startRadius * (1 - p) + 10 * p;
+      const curBorder = 2 * Math.max(0, Math.min(1, p * 1.4));
+      thumbEl.style.borderRadius = `${curRadius.toFixed(2)}px`;
+      thumbEl.style.borderWidth = `${curBorder.toFixed(2)}px`;
+      if (p < 0.08) {
+        thumbEl.style.boxShadow = "none";
+      } else {
+        thumbEl.style.boxShadow = "";
+      }
+    }
   }
 
   _drawCover(ctx, source, dstW, dstH) {
@@ -999,86 +1009,40 @@ export class WaveDashWindowController {
     ctx.drawImage(source, sx, sy, sw, sh, 0, 0, dstW, dstH);
   }
 
-  _paintPortalFallback(node) {
-    const portal = this.morphPortal;
-    if (!portal) return;
-    const { w, h } = this._getViewportRect();
-    const pw = Math.max(320, Math.min(960, Math.round(w * 0.6)));
-    const ph = Math.max(200, Math.min(640, Math.round(h * 0.6)));
-    portal.width = pw;
-    portal.height = ph;
-    const ctx = portal.getContext("2d");
+  _paintLiveCanvasOnCard(nodeId, bitmap) {
+    if (!nodeId || !bitmap) return;
+    const cardEl = this._bubbleEls.get(nodeId);
+    const thumbWrap = cardEl?.querySelector(".wd-card-thumb");
+    const liveCanvas = cardEl?.querySelector(".wd-card-live-canvas");
+    if (!thumbWrap || !liveCanvas) return;
 
-    const grad = ctx.createLinearGradient(0, 0, pw, ph);
-    grad.addColorStop(0, "#1f242e");
-    grad.addColorStop(1, "#13161c");
-    ctx.fillStyle = grad;
-    ctx.fillRect(0, 0, pw, ph);
-
-    const label = node?.title || extractDomain(node?.url || "") || "WaveDash";
-    ctx.fillStyle = "rgba(232, 238, 248, 0.72)";
-    ctx.font = "600 18px -apple-system, BlinkMacSystemFont, system-ui, sans-serif";
-    ctx.textAlign = "center";
-    ctx.textBaseline = "middle";
-    ctx.fillText(label.slice(0, 48), pw / 2, ph / 2);
-  }
-
-  _paintPortalFromBitmap(bitmap) {
-    const portal = this.morphPortal;
-    if (!portal || !bitmap) return false;
-    const { w, h } = this._getViewportRect();
-    const pw = Math.max(320, Math.min(1120, Math.round(w * 0.75)));
-    const ph = Math.max(200, Math.min(760, Math.round(h * 0.75)));
-    portal.width = pw;
-    portal.height = ph;
-    const ctx = portal.getContext("2d");
-    this._drawCover(ctx, bitmap, pw, ph);
-    return true;
-  }
-
-  _paintPortalForNode(nodeId) {
-    const portal = this.morphPortal;
-    if (!portal) return;
-    const node = this.graph.nodes.get(nodeId || this.graph.activeTabId);
-
-    // 1. Prefer already-loaded <img> from the card itself (instant, synchronous!)
-    const cardEl = this._bubbleEls.get(nodeId || this.graph.activeTabId);
-    const thumbImg = cardEl?.querySelector(".wd-card-thumb-img");
-    if (thumbImg && thumbImg.complete && thumbImg.naturalWidth > 0) {
-      const { w, h } = this._getViewportRect();
-      const pw = Math.max(320, Math.min(960, Math.round(w * 0.6)));
-      const ph = Math.max(200, Math.min(640, Math.round(h * 0.6)));
-      portal.width = pw;
-      portal.height = ph;
-      const ctx = portal.getContext("2d");
-      try {
-        this._drawCover(ctx, thumbImg, pw, ph);
-        return;
-      } catch {
-        // fall through
-      }
+    const aspect = this._syncThumbAspect();
+    const cw = Math.max(320, Math.min(1280, bitmap.width));
+    const ch = Math.max(180, Math.round(cw / aspect));
+    if (liveCanvas.width !== cw || liveCanvas.height !== ch) {
+      liveCanvas.width = cw;
+      liveCanvas.height = ch;
     }
-
-    // 2. Fallback clean dark card preview
-    this._paintPortalFallback(node);
+    const ctx = liveCanvas.getContext("2d");
+    this._drawCover(ctx, bitmap, cw, ch);
+    thumbWrap.setAttribute("data-has-live", "true");
   }
 
   /**
-   * Captures the live scrolled webpage viewport using Firefox 162's browser.drawSnapshot.
-   * Returns the ImageBitmap (caller must close or let us close if keepBitmap=false).
+   * Captures the exact currently visible scrolled webpage viewport via Firefox 162's
+   * browser.drawSnapshot(..., fullViewport = true).
    */
-  async _snapshotBrowser(tab, { scaleTargetWidth = 760, timeoutMs = 160 } = {}) {
+  async _snapshotBrowser(tab, { scaleTargetWidth = 1080, timeoutMs = 200 } = {}) {
     if (this._destroyed || !tab || !tab.linkedBrowser) return null;
     const browser = tab.linkedBrowser;
     if (typeof browser.drawSnapshot !== "function") return null;
 
-    const { w, h } = this._getViewportRect();
+    const { w } = this._getViewportRect();
     const bw = Math.max(320, Math.round(browser.clientWidth || w));
-    const bh = Math.max(200, Math.round(browser.clientHeight || h));
-    const scale = Math.max(0.25, Math.min(1.0, scaleTargetWidth / bw));
+    const scale = Math.max(0.35, Math.min(1.0, scaleTargetWidth / bw));
 
     try {
-      const snapPromise = browser.drawSnapshot(0, 0, bw, bh, scale, "#14161b", false);
+      const snapPromise = browser.drawSnapshot(0, 0, 0, 0, scale, "#14161b", true);
       const timeoutPromise = new Promise((resolve) =>
         this.win.setTimeout(() => resolve(null), timeoutMs)
       );
@@ -1105,7 +1069,7 @@ export class WaveDashWindowController {
       return existing.src;
     }
 
-    const bitmap = await this._snapshotBrowser(tab, { scaleTargetWidth: 420, timeoutMs: 220 });
+    const bitmap = await this._snapshotBrowser(tab, { scaleTargetWidth: 640, timeoutMs: 240 });
     if (!bitmap || this._destroyed) return null;
 
     const dataUrl = this._storeBitmapAsThumb(id, url, bitmap);
@@ -1115,8 +1079,8 @@ export class WaveDashWindowController {
 
   _storeBitmapAsThumb(id, url, bitmap) {
     const aspect = this._syncThumbAspect();
-    const targetW = 320;
-    const targetH = Math.max(120, Math.round(targetW / aspect));
+    const targetW = 640;
+    const targetH = Math.max(220, Math.round(targetW / aspect));
     if (!this._thumbCanvas) {
       this._thumbCanvas = makeEl(this.doc, "canvas", {
         width: String(targetW),
@@ -1130,7 +1094,7 @@ export class WaveDashWindowController {
     const ctx = this._thumbCanvas.getContext("2d");
     this._drawCover(ctx, bitmap, this._thumbCanvas.width, this._thumbCanvas.height);
 
-    const dataUrl = this._thumbCanvas.toDataURL("image/jpeg", 0.82);
+    const dataUrl = this._thumbCanvas.toDataURL("image/jpeg", 0.85);
     this._thumbCache.set(id, { url, src: dataUrl, ts: Date.now() });
 
     const cardEl = this._bubbleEls.get(id);
@@ -1176,92 +1140,67 @@ export class WaveDashWindowController {
     this._centerCameraOnActive();
     this._resizeCanvas();
 
-    // Mark overview open for state consistency, keeping overview invisible while snapshot captures
+    // Keep overview hidden while capturing the live viewport snapshot (zero flash / zero crossfade)
     root.setAttribute("data-wavedash-overview", "open");
     root.setAttribute("data-wavedash-morph", "entering-prep");
 
-    // Pre-render the FDL so active card & its .wd-card-thumb exist for exact measurement
+    // Pre-render the FDL world at scale=1 so all nodes and active card exist to measure
+    this.worldStageEl.style.transform = "";
     this._renderOverviewFrame();
 
     const activeTab = this.gBrowser?.selectedTab;
     const activeId = this.graph.activeTabId;
     const activeUrl = activeTab?.linkedBrowser?.currentURI?.spec || "";
 
-    // Hotswap sequence: snapshot live webview -> swap to morph portal -> shrink into thumbnail card!
     (async () => {
+      // 1. Capture exact live scrolled viewport snapshot
       const bitmap = activeTab
-        ? await this._snapshotBrowser(activeTab, { scaleTargetWidth: 880, timeoutMs: 140 })
+        ? await this._snapshotBrowser(activeTab, { scaleTargetWidth: 1120, timeoutMs: 220 })
         : null;
       if (this._destroyed || seq !== this._morphSeq || !this.overviewOpen) {
         bitmap?.close?.();
         return;
       }
 
-      if (bitmap) {
-        this._paintPortalFromBitmap(bitmap);
-        if (activeId) {
-          this._storeBitmapAsThumb(activeId, activeUrl, bitmap);
-        }
+      // 2. Paint full-resolution live snapshot directly into the active FDL node's thumbnail
+      if (bitmap && activeId) {
+        this._paintLiveCanvasOnCard(activeId, bitmap);
+        this._storeBitmapAsThumb(activeId, activeUrl, bitmap);
         bitmap.close?.();
-      } else {
-        this._paintPortalForNode(activeId);
       }
 
-      // 1. Hotswap: show pixel-identical snapshot portal over #browser and hide real #browser underneath
-      this.morphPortal.setAttribute("data-visible", "true");
-      root.setAttribute("data-wavedash-browser-hidden", "true");
+      // 3. Measure active FDL node thumbnail at resting scale=1
+      this.worldStageEl.style.transform = "";
+      const metrics = this._measureCardInStage(activeId);
+
+      // 4. Instant 1-frame hotswap (NO crossfade): zoom FDL stage to 1:1 full webpage on active node,
+      //    show FDL world, hide live #browser underneath on the exact same frame!
+      this._applyStageZoom(metrics, 0);
       root.setAttribute("data-wavedash-morph", "entering");
+      root.setAttribute("data-wavedash-browser-hidden", "true");
 
-      // 2. Measure exact resting screen rect of the active card's thumbnail
-      const morph = this._measureCardTransform(activeId);
+      // 5. Smooth exponential camera zoom-out (380ms, zero crossfade)
+      const duration = 380;
+      const startTime = this.win.performance.now();
 
-      // 3. Animate portal shrinking pixel-for-pixel from full viewport into thumbnail card
-      const easing = "cubic-bezier(0.22, 1, 0.36, 1)";
-      const duration = 340;
-
-      if (typeof this.morphPortal.animate === "function") {
-        this._portalAnim = this.morphPortal.animate(
-          [
-            {
-              transform: morph.fullTransform,
-              borderRadius: "16px",
-              opacity: 1,
-            },
-            {
-              transform: morph.cardTransform,
-              borderRadius: `${morph.radius}px`,
-              opacity: 1,
-              offset: 0.84,
-            },
-            {
-              transform: morph.cardTransform,
-              borderRadius: `${morph.radius}px`,
-              opacity: 0,
-            },
-          ],
-          { duration, easing, fill: "forwards" }
-        );
-      }
-
-      if (typeof this.overviewEl.animate === "function") {
-        this._overviewAnim = this.overviewEl.animate(
-          [
-            { transform: "scale(1.08)", opacity: 0 },
-            { transform: "scale(1)", opacity: 1 },
-          ],
-          { duration: 300, easing, fill: "forwards" }
-        );
-      }
-
-      this._morphTimer = this.win.setTimeout(() => {
-        this._morphTimer = null;
+      const stepZoom = (now) => {
         if (this._destroyed || seq !== this._morphSeq || !this.overviewOpen) return;
-        this._clearMorphAnimations();
-        this.morphPortal.setAttribute("data-visible", "false");
-        root.setAttribute("data-wavedash-morph", "idle");
-        this._startOverviewLoop();
-        this.overviewInput?.focus();
-      }, duration + 15);
+        const u = Math.min(1, Math.max(0, (now - startTime) / duration));
+        const p = 1 - Math.pow(1 - u, 3.0);
+        this._applyStageZoom(metrics, p);
+
+        if (u < 1) {
+          this._zoomRafId = this.win.requestAnimationFrame(stepZoom);
+        } else {
+          this._zoomRafId = null;
+          this._clearMorphAnimations();
+          root.setAttribute("data-wavedash-morph", "idle");
+          this._startOverviewLoop();
+          this.overviewInput?.focus();
+        }
+      };
+
+      this._zoomRafId = this.win.requestAnimationFrame(stepZoom);
     })();
   }
 
@@ -1274,79 +1213,43 @@ export class WaveDashWindowController {
     const root = this.doc.documentElement;
     const nodeId = targetNodeId || this.graph.activeTabId;
 
-    // 1. Measure the exact clicked/active thumbnail rectangle while overview is still visible at scale(1)
-    const morph = this._measureCardTransform(nodeId);
-
-    // 2. Paint that card's thumbnail into the hotswap portal BEFORE switching tabs
-    this._paintPortalForNode(nodeId);
+    // 1. Measure the exact clicked/target FDL card thumbnail at resting scale=1
+    this.worldStageEl.style.transform = "";
+    const metrics = this._measureCardInStage(nodeId);
 
     this.overviewOpen = false;
+    root.setAttribute("data-wavedash-overview", "closed");
     root.setAttribute("data-wavedash-morph", "leaving");
     root.setAttribute("data-wavedash-browser-hidden", "true");
-    this.morphPortal.setAttribute("data-visible", "true");
 
-    // 3. Switch Firefox's real tab underneath while the portal covers the transition
+    // 2. Switch real Firefox tab underneath right away so it paints during the zoom-in
     if (typeof beforeExpand === "function") {
       beforeExpand();
     }
 
-    const easing = "cubic-bezier(0.22, 1, 0.36, 1)";
+    // 3. Smooth exponential camera zoom-in from FDL overview (p=1) -> 1:1 full webpage (p=0), NO crossfade!
     const duration = 320;
+    const startTime = this.win.performance.now();
 
-    // 4. Animate portal expanding seamlessly from exact thumbnail card -> full webpage window
-    if (typeof this.morphPortal.animate === "function") {
-      this._portalAnim = this.morphPortal.animate(
-        [
-          {
-            transform: morph.cardTransform,
-            borderRadius: `${morph.radius}px`,
-            opacity: 1,
-          },
-          {
-            transform: morph.fullTransform,
-            borderRadius: "16px",
-            opacity: 1,
-          },
-        ],
-        { duration, easing, fill: "forwards" }
-      );
-    }
-
-    if (typeof this.overviewEl.animate === "function") {
-      this._overviewAnim = this.overviewEl.animate(
-        [
-          { transform: "scale(1)", opacity: 1 },
-          { transform: "scale(1.08)", opacity: 0 },
-        ],
-        { duration: 240, easing, fill: "forwards" }
-      );
-    }
-
-    root.setAttribute("data-wavedash-overview", "closed");
-    this._renderBezelPills();
-
-    // 5. Hotswap back to the live interactive #browser once the portal reaches full window
-    this._morphTimer = this.win.setTimeout(() => {
+    const stepZoomIn = (now) => {
       if (this._destroyed || seq !== this._morphSeq || this.overviewOpen) return;
-      root.setAttribute("data-wavedash-browser-hidden", "false");
+      const u = Math.min(1, Math.max(0, (now - startTime) / duration));
+      const p = Math.pow(1 - u, 2.6); // 1 -> 0 smoothly
+      this._applyStageZoom(metrics, p);
 
-      if (typeof this.morphPortal.animate === "function") {
-        const fade = this.morphPortal.animate([{ opacity: 1 }, { opacity: 0 }], {
-          duration: 75,
-          easing: "ease-out",
-          fill: "forwards",
-        });
-        this._portalAnim = fade;
-      }
-
-      this._morphTimer = this.win.setTimeout(() => {
-        this._morphTimer = null;
-        if (this._destroyed || seq !== this._morphSeq || this.overviewOpen) return;
-        this._clearMorphAnimations();
-        this.morphPortal.setAttribute("data-visible", "false");
+      if (u < 1) {
+        this._zoomRafId = this.win.requestAnimationFrame(stepZoomIn);
+      } else {
+        this._zoomRafId = null;
+        // 4. Instant 1-frame hotswap back to live interactive #browser (NO crossfade!)
+        root.setAttribute("data-wavedash-browser-hidden", "false");
         root.setAttribute("data-wavedash-morph", "idle");
-      }, 85);
-    }, duration);
+        this._clearMorphAnimations();
+        this._renderBezelPills();
+      }
+    };
+
+    this._zoomRafId = this.win.requestAnimationFrame(stepZoomIn);
   }
 
   _submitOverviewCommand(asRoot = false) {
@@ -1434,6 +1337,7 @@ export class WaveDashWindowController {
     // Rectangular page thumbnail frame below header
     const thumbWrap = makeEl(this.doc, "div", { class: "wd-card-thumb" });
     const thumbImg = makeEl(this.doc, "img", { class: "wd-card-thumb-img", alt: "" });
+    const liveCanvas = makeEl(this.doc, "canvas", { class: "wd-card-live-canvas" });
     const thumbFallback = makeEl(this.doc, "div", { class: "wd-card-thumb-fallback" });
     const domain = makeEl(this.doc, "div", { class: "wd-bubble-domain" });
     thumbFallback.appendChild(domain);
@@ -1443,7 +1347,7 @@ export class WaveDashWindowController {
     thumbImg.addEventListener("error", () => {
       thumbWrap.setAttribute("data-has-thumb", "false");
     });
-    thumbWrap.append(thumbFallback, thumbImg);
+    thumbWrap.append(thumbFallback, thumbImg, liveCanvas);
 
     el.append(header, thumbWrap);
 
@@ -1749,7 +1653,6 @@ export class WaveDashWindowController {
     this.pillsLayer?.remove();
     this.controlsTop?.remove();
     this.overviewEl?.remove();
-    this.morphPortal?.remove();
 
     if (this._loadedSheetUri) {
       try {
