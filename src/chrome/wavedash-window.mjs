@@ -87,7 +87,6 @@ export class WaveDashWindowController {
     this._cleanups = [];
     this._rafId = null;
     this._zoomRafId = null;
-    this._bgPhysicsTimer = null;
     this._saveTimer = null;
     this._morphSeq = 0;
     this._nextTabCounter = 1;
@@ -120,6 +119,7 @@ export class WaveDashWindowController {
     if (persistedState) {
       this.graph.hydrate(persistedState);
     } else {
+      this.graph.settle(36);
       this._loadStateFromDisk();
     }
 
@@ -127,22 +127,12 @@ export class WaveDashWindowController {
     this._bindBrowserEvents();
     this._bindShortcuts();
 
-    this.graph.settle(36);
     this._renderBezelPills();
     this._updateActiveMeta();
     this._requestActivePageScan();
     if (this.gBrowser?.selectedTab) {
       this.win.setTimeout(() => this._captureTabThumbnail(this.gBrowser.selectedTab), 450);
     }
-
-    // Light background physics heartbeat so Mode 1 raycasting settles smoothly after tab/visit changes
-    this._bgPhysicsTimer = this.win.setInterval(() => {
-      if (this._destroyed || this.overviewOpen) return;
-      const energy = this.graph.step(0.8);
-      if (energy > 0.04) {
-        this._renderBezelPills();
-      }
-    }, 120);
   }
 
   _loadStylesheet(uriStr) {
@@ -549,7 +539,6 @@ export class WaveDashWindowController {
       walk(tree);
       flat.sort((a, b) => (b.lastModified || 0) - (a.lastModified || 0));
       this.graph.setBookmarks(flat, 24);
-      this.graph.settle(14);
       this._renderBezelPills();
     } catch (err) {
       console.warn("[WaveDash] Could not read Places bookmarks:", err);
@@ -572,7 +561,6 @@ export class WaveDashWindowController {
           parentId = this.graph.activeTabId;
         }
         this.graph.upsertTab({ ...info, parentId });
-        this.graph.settle(12);
         this._renderBezelPills();
         this._scheduleSave();
       });
@@ -595,7 +583,6 @@ export class WaveDashWindowController {
         this.graph.upsertTab(info);
         this.graph.setActiveTab(info.id);
         this.graph.setShadowLinks(info.id, []);
-        this.graph.settle(14);
         this._updateActiveMeta();
         this._renderBezelPills();
         this._requestActivePageScan();
@@ -736,7 +723,6 @@ export class WaveDashWindowController {
         viewportArea: data.viewportArea || this.win.innerWidth * this.win.innerHeight,
         maxShadowTabs: 6,
       });
-      this.graph.settle(10);
       this._renderBezelPills();
     }
   }
@@ -1320,6 +1306,7 @@ export class WaveDashWindowController {
         root.setAttribute("data-wavedash-morph", "idle");
         this._clearMorphAnimations();
         this._renderBezelPills();
+        this._scheduleSave();
       }
     };
 
@@ -1971,7 +1958,6 @@ export class WaveDashWindowController {
     this._stopOverviewLoop();
     this._clearMorphAnimations();
     this._clearAutocomplete();
-    if (this._bgPhysicsTimer) this.win.clearInterval(this._bgPhysicsTimer);
     if (this._saveTimer) this.win.clearTimeout(this._saveTimer);
 
     for (const fn of this._cleanups) fn();
