@@ -16,8 +16,6 @@ import {
 } from "resource://wavedash/core/autocomplete.mjs";
 
 const HTML_NS = "http://www.w3.org/1999/xhtml";
-const BEZEL_X = 32;
-const BEZEL_Y = 48;
 
 function getPlacesUtils() {
   try {
@@ -73,7 +71,7 @@ export class WaveDashWindowController {
     this._thumbCache = hub ? hub.thumbs : new Map();
     this.winId = hub ? hub.registerWindow(win, this) : `win-${Date.now().toString(36)}`;
 
-    this.mode = "bezel"; // "bezel" (Mode 1) | "controls" (Mode 2)
+    this.mode = "clean"; // "clean" (full-bleed webpage) | "controls" (floating URL bar & controls)
     this.overviewOpen = false;
     this.showBookmarks = true;
     this.showShadows = true;
@@ -120,7 +118,6 @@ export class WaveDashWindowController {
     this._bindBrowserEvents();
     this._bindShortcuts();
 
-    this._renderBezelPills();
     this._updateActiveMeta();
     this._requestActivePageScan();
     if (this.gBrowser?.selectedTab) {
@@ -130,9 +127,6 @@ export class WaveDashWindowController {
 
   onHubUpdate() {
     if (this._destroyed) return;
-    if (!this.overviewOpen) {
-      this._renderBezelPills();
-    }
     this._updateActiveMeta();
   }
 
@@ -191,43 +185,7 @@ export class WaveDashWindowController {
       doc.getElementById(staleId)?.remove();
     }
 
-    // 1. 64px 4-sided clickable bezel frame
-    const bezel = makeEl(doc, "div", { id: "wavedash-bezel" });
-    const edgeTop = makeEl(doc, "div", { class: "wd-bezel-edge wd-edge-top", "data-bezel-toggle": "true" });
-    const edgeRight = makeEl(doc, "div", { class: "wd-bezel-edge wd-edge-right", "data-bezel-toggle": "true" });
-    const edgeBottom = makeEl(doc, "div", { class: "wd-bezel-edge wd-edge-bottom", "data-bezel-toggle": "true" });
-    const edgeLeft = makeEl(doc, "div", { class: "wd-bezel-edge wd-edge-left", "data-bezel-toggle": "true" });
-
-    const cornerBtn = makeEl(
-      doc,
-      "button",
-      {
-        class: "wd-corner-indicator",
-        type: "button",
-        title: "WaveDash: Click bezel to toggle Mode 1 (Tabs) / Mode 2 (Controls) • Ctrl+T for Graph Overview",
-      },
-      "W"
-    );
-
-    bezel.append(edgeTop, edgeRight, edgeBottom, edgeLeft, cornerBtn);
-    host.appendChild(bezel);
-
-    for (const edge of [edgeTop, edgeRight, edgeBottom, edgeLeft]) {
-      this._addListener(edge, "click", (e) => {
-        if (e.target !== edge) return;
-        this.toggleMode();
-      });
-    }
-    this._addListener(cornerBtn, "click", (e) => {
-      e.stopPropagation();
-      this.toggleMode();
-    });
-
-    // 2. Mode 1 Raycasted Pills Layer
-    this.pillsLayer = makeEl(doc, "div", { id: "wavedash-pills-layer" });
-    host.appendChild(this.pillsLayer);
-
-    // 3. Mode 2 Top Controls Bezel
+    // 1. Floating Top Controls Bar (shown on Ctrl+L / F2)
     this.controlsTop = makeEl(doc, "div", { id: "wavedash-controls-top" });
     const leftGroup = makeEl(doc, "div", { class: "wd-controls-group" });
     const rightGroup = makeEl(doc, "div", { class: "wd-controls-group" });
@@ -241,7 +199,7 @@ export class WaveDashWindowController {
     const bmBtn = makeEl(doc, "button", { class: "wd-ctrl-btn", type: "button" }, "★ Bookmarks");
     const histBtn = makeEl(doc, "button", { class: "wd-ctrl-btn", type: "button" }, "◷ History");
     const settingsBtn = makeEl(doc, "button", { class: "wd-ctrl-btn", type: "button" }, "⚙ Settings");
-    const mode1Btn = makeEl(doc, "button", { class: "wd-ctrl-btn", type: "button" }, "Mode 1");
+    const hideBtn = makeEl(doc, "button", { class: "wd-ctrl-btn", type: "button" }, "✕ Hide");
     rightGroup.append(extBtn, bmBtn, histBtn, settingsBtn);
 
     if (this.devMode) {
@@ -252,7 +210,7 @@ export class WaveDashWindowController {
       });
       rightGroup.appendChild(reloadBtn);
     }
-    rightGroup.appendChild(mode1Btn);
+    rightGroup.appendChild(hideBtn);
 
     this.controlsTop.append(leftGroup, rightGroup);
     host.appendChild(this.controlsTop);
@@ -298,9 +256,9 @@ export class WaveDashWindowController {
         this.openNewTab("about:preferences");
       }
     });
-    this._addListener(mode1Btn, "click", (e) => {
+    this._addListener(hideBtn, "click", (e) => {
       e.stopPropagation();
-      this.setMode("bezel");
+      this.setMode("clean");
     });
 
     // 4. Force-Directed Layout Overview (Ctrl+T / Cmd+T)
@@ -364,12 +322,10 @@ export class WaveDashWindowController {
     this._addListener(toggleBmBtn, "click", () => {
       this.showBookmarks = !this.showBookmarks;
       toggleBmBtn.textContent = `★ Bookmarks: ${this.showBookmarks ? "On" : "Off"}`;
-      this._renderBezelPills();
     });
     this._addListener(toggleShadowBtn, "click", () => {
       this.showShadows = !this.showShadows;
       toggleShadowBtn.textContent = `◌ Shadow Links: ${this.showShadows ? "On" : "Off"}`;
-      this._renderBezelPills();
     });
     this._addListener(reclusterBtn, "click", () => {
       for (const node of this.graph.nodes.values()) {
@@ -472,8 +428,6 @@ export class WaveDashWindowController {
     this._addListener(this.overviewCanvas, "pointerup", () => {
       this._panState = null;
     });
-
-    this._bezelEl = bezel;
   }
 
   /* ========================================================================
@@ -550,7 +504,6 @@ export class WaveDashWindowController {
             this._detachTabToWindow(tab);
           } else {
             this._syncWindowNode();
-            this._renderBezelPills();
           }
         }, 40);
       });
@@ -560,7 +513,6 @@ export class WaveDashWindowController {
         this.graph.upsertTab(info);
         this.graph.setShadowLinks(this.winId, []);
         this._updateActiveMeta();
-        this._renderBezelPills();
         this._requestActivePageScan();
         if (this.gBrowser?.selectedTab) {
           this.win.setTimeout(() => this._captureTabThumbnail(this.gBrowser.selectedTab), 220);
@@ -574,7 +526,6 @@ export class WaveDashWindowController {
         const info = this._extractPrimaryTabInfo();
         this.graph.upsertTab(info);
         this._updateActiveMeta();
-        this._renderBezelPills();
         this.hub?.broadcastUpdate(this.winId);
       });
     }
@@ -601,7 +552,9 @@ export class WaveDashWindowController {
         this._updateActiveMeta();
         this._requestActivePageScan();
         this.win.setTimeout(() => this._captureTabThumbnail(tab, true), 550);
-        this._renderBezelPills();
+        if (this.mode === "controls") {
+          this.setMode("clean");
+        }
         this.hub?.broadcastUpdate(this.winId);
         this._scheduleSave();
       },
@@ -619,7 +572,6 @@ export class WaveDashWindowController {
 
     this._addListener(this.win, "resize", () => {
       this._syncThumbAspect();
-      this._renderBezelPills();
       if (this.overviewOpen) this._resizeCanvas();
     });
   }
@@ -652,7 +604,7 @@ export class WaveDashWindowController {
       );
     }
 
-    // Global key handling for Escape & dev hot-reload shortcut
+    // Global key handling for Escape, F2 (toggle floating controls), & dev hot-reload shortcut
     this._addListener(
       this.win,
       "keydown",
@@ -664,9 +616,12 @@ export class WaveDashWindowController {
           } else if (this.mode === "controls") {
             const urlbar = this.doc.getElementById("urlbar");
             if (!urlbar?.hasAttribute("open")) {
-              this.setMode("bezel");
+              this.setMode("clean");
             }
           }
+        } else if (e.key === "F2" && !e.ctrlKey && !e.metaKey && !e.altKey) {
+          e.preventDefault();
+          this.toggleMode();
         } else if (
           (e.ctrlKey || e.metaKey) &&
           e.shiftKey &&
@@ -710,20 +665,17 @@ export class WaveDashWindowController {
       viewportArea: data.viewportArea || this.win.innerWidth * this.win.innerHeight,
       maxShadowTabs: 6,
     });
-    this._renderBezelPills();
   }
 
   /* ========================================================================
-     Mode 1 <-> Mode 2 Toggle (Clicking 64px Padding Bezel)
+     Clean Full-Bleed Mode <-> Floating Controls HUD (Ctrl+L / F2)
      ======================================================================== */
 
   setMode(nextMode) {
-    if (nextMode !== "bezel" && nextMode !== "controls") return;
+    if (nextMode !== "clean" && nextMode !== "controls") return;
     this.mode = nextMode;
     this.doc.documentElement.setAttribute("data-wavedash-mode", nextMode);
-    if (nextMode === "bezel") {
-      this._renderBezelPills();
-    } else {
+    if (nextMode === "controls") {
       this._updateActiveMeta();
     }
   }
@@ -733,7 +685,7 @@ export class WaveDashWindowController {
       this.closeOverview();
       return;
     }
-    this.setMode(this.mode === "bezel" ? "controls" : "bezel");
+    this.setMode(this.mode === "clean" ? "controls" : "clean");
   }
 
   _focusUrlBar() {
@@ -756,100 +708,6 @@ export class WaveDashWindowController {
     }
     const domain = extractDomain(active.url);
     this.activeMetaEl.textContent = domain ? `${active.title} — ${domain}` : active.title;
-  }
-
-  /* ========================================================================
-     Mode 1: Render Raycasted Bezel Pills (Top, Right, Bottom, Left)
-     ======================================================================== */
-
-  _renderBezelPills() {
-    if (this._destroyed || !this.pillsLayer) return;
-
-    const width = Math.max(320, this.win.innerWidth || 1280);
-    const height = Math.max(240, this.win.innerHeight || 800);
-    const layout = this.graph.computeBezelLayout({
-      width,
-      height,
-      activeNodeId: this.winId,
-      bezelX: BEZEL_X,
-      bezelY: BEZEL_Y,
-      includeBookmarks: false,
-      includeShadow: this.showShadows,
-    });
-
-    const frag = this.doc.createDocumentFragment();
-    for (const pill of layout.visible) {
-      const el = makeEl(this.doc, "button", {
-        type: "button",
-        class: "wd-pill",
-        "data-edge": pill.edge,
-        "data-kind": pill.kind,
-        title:
-          pill.kind === "shadow"
-            ? `Shadow potential tab (big link): ${pill.title}\n${pill.url}`
-            : pill.kind === "bookmark"
-              ? `Bookmark: ${pill.title}\n${pill.url}`
-              : `${pill.title}${pill.occludedCount ? ` (+${pill.occludedCount} behind)` : ""}\n${pill.url}`,
-      });
-
-      el.style.width = `${pill.pillLength}px`;
-      // Subtle depth fade for farther visible pills
-      if (pill.kind === "tab") {
-        const opacity = 1 - pill.depthNorm * 0.16;
-        el.style.opacity = opacity.toFixed(2);
-      }
-
-      if (pill.edge === "top") {
-        el.style.left = `${pill.edgePos}px`;
-        el.style.top = `${BEZEL_Y / 2}px`;
-      } else if (pill.edge === "bottom") {
-        el.style.left = `${pill.edgePos}px`;
-        el.style.top = `${height - BEZEL_Y / 2}px`;
-      } else if (pill.edge === "left") {
-        el.style.left = `${BEZEL_X / 2}px`;
-        el.style.top = `${pill.edgePos}px`;
-      } else if (pill.edge === "right") {
-        el.style.left = `${width - BEZEL_X / 2}px`;
-        el.style.top = `${pill.edgePos}px`;
-      }
-
-      const dot = makeEl(this.doc, "span", { class: "wd-pill-dot" });
-      if (pill.kind === "bookmark") {
-        dot.textContent = "★";
-      } else if (pill.kind === "shadow") {
-        dot.textContent = "+";
-      } else if (pill.favicon) {
-        const img = makeEl(this.doc, "img", { src: pill.favicon, alt: "" });
-        dot.appendChild(img);
-      }
-
-      const label = makeEl(this.doc, "span", { class: "wd-pill-title" }, pill.title || "Tab");
-      el.append(dot, label);
-
-      if (pill.occludedCount > 0) {
-        el.appendChild(makeEl(this.doc, "span", { class: "wd-pill-occluded" }, `+${pill.occludedCount}`));
-      }
-
-      el.addEventListener("click", (e) => {
-        e.stopPropagation();
-        this._activateNode(pill);
-      });
-
-      if (pill.kind === "tab") {
-        el.addEventListener("auxclick", (e) => {
-          if (e.button === 1) {
-            e.preventDefault();
-            e.stopPropagation();
-            this._closeTabById(pill.id);
-          }
-        });
-      }
-
-      frag.appendChild(el);
-    }
-
-    this.pillsLayer.textContent = "";
-    this.pillsLayer.appendChild(frag);
   }
 
   _activateNode(node) {
@@ -910,15 +768,13 @@ export class WaveDashWindowController {
      ======================================================================== */
 
   _getViewportRect() {
-    const w = Math.max(200, (this.win.innerWidth || 1280) - BEZEL_X * 2);
-    const h = Math.max(160, (this.win.innerHeight || 800) - BEZEL_Y * 2);
+    const w = Math.max(200, this.win.innerWidth || 1280);
+    const h = Math.max(160, this.win.innerHeight || 800);
     return { w, h };
   }
 
   _getOverviewRect() {
-    const w = Math.max(200, this.win.innerWidth || 1280);
-    const h = Math.max(160, this.win.innerHeight || 800);
-    return { w, h };
+    return this._getViewportRect();
   }
 
   _worldToScreen(wx, wy) {
@@ -1020,10 +876,9 @@ export class WaveDashWindowController {
 
     this.worldStageEl.style.transform = `translate3d(${tx.toFixed(2)}px, ${ty.toFixed(2)}px, 0px) scale(${s.toFixed(5)})`;
 
-    // Keep visual corner radius & border weight crisp all the way from 1:1 full window -> FDL card
+    // Keep visual corner radius & border weight crisp all the way from full-bleed window -> FDL card
     if (thumbEl) {
-      const startRadius = 16 / zoomFull;
-      const curRadius = startRadius * (1 - p) + 10 * p;
+      const curRadius = 10 * p;
       const curBorder = 2 * Math.max(0, Math.min(1, p * 1.4));
       thumbEl.style.borderRadius = `${curRadius.toFixed(2)}px`;
       thumbEl.style.borderWidth = `${curBorder.toFixed(2)}px`;
@@ -1291,7 +1146,6 @@ export class WaveDashWindowController {
         root.setAttribute("data-wavedash-browser-hidden", "false");
         root.setAttribute("data-wavedash-morph", "idle");
         this._clearMorphAnimations();
-        this._renderBezelPills();
         this._scheduleSave();
         if (typeof beforeExpand === "function") {
           beforeExpand();
@@ -1540,7 +1394,7 @@ export class WaveDashWindowController {
     const parentId = asRoot ? null : this.winId;
     this.openNewTab(url, { parentId });
     this.closeOverview();
-    this.setMode("bezel");
+    this.setMode("clean");
   }
 
   _submitOverviewCommand(asRoot = false) {
@@ -1563,7 +1417,7 @@ export class WaveDashWindowController {
     const parentId = asRoot ? null : this.winId;
     this.openNewTab(url, { parentId });
     this.closeOverview();
-    this.setMode("bezel");
+    this.setMode("clean");
   }
 
   _resizeCanvas() {
@@ -1917,8 +1771,6 @@ export class WaveDashWindowController {
     for (const fn of this._cleanups) fn();
     this._cleanups = [];
 
-    this._bezelEl?.remove();
-    this.pillsLayer?.remove();
     this.controlsTop?.remove();
     this.overviewEl?.remove();
 

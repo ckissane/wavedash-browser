@@ -403,21 +403,21 @@ function runSmokeTest(win, controller) {
     };
 
     assertCheck("data-wavedash active", root.getAttribute("data-wavedash") === "active");
-    assertCheck("initial mode is bezel (Mode 1)", root.getAttribute("data-wavedash-mode") === "bezel");
-    assertCheck("bezel element mounted", Boolean(doc.getElementById("wavedash-bezel")));
-    assertCheck("pills layer mounted", Boolean(doc.getElementById("wavedash-pills-layer")));
+    assertCheck("initial mode is clean (full-bleed)", root.getAttribute("data-wavedash-mode") === "clean");
+    assertCheck("no border bezel element", !doc.getElementById("wavedash-bezel"));
+    assertCheck("no border pills layer", !doc.getElementById("wavedash-pills-layer"));
     assertCheck("controls top mounted", Boolean(doc.getElementById("wavedash-controls-top")));
     assertCheck("overview mounted", Boolean(doc.getElementById("wavedash-overview")));
     assertCheck("world stage mounted", Boolean(doc.getElementById("wavedash-world-stage")));
     assertCheck("single tab per window enforced", win.gBrowser.tabs.length === 1);
 
-    // Toggle Mode 1 -> Mode 2 -> Mode 1
+    // Toggle clean -> floating controls -> clean
     controller.toggleMode();
-    assertCheck("toggle to Mode 2 (controls)", root.getAttribute("data-wavedash-mode") === "controls");
+    assertCheck("toggle to floating controls", root.getAttribute("data-wavedash-mode") === "controls");
     controller.toggleMode();
-    assertCheck("toggle back to Mode 1 (bezel)", root.getAttribute("data-wavedash-mode") === "bezel");
+    assertCheck("toggle back to clean full-bleed", root.getAttribute("data-wavedash-mode") === "clean");
 
-    // Simulate multi-window graph + shadow links + bezel raycast relative to this window
+    // Simulate multi-window graph + shadow links in overview
     controller.graph.upsertTab({
       id: "smoke-win-2",
       url: "https://developer.mozilla.org/en-US/",
@@ -443,9 +443,6 @@ function runSmokeTest(win, controller) {
       },
     ]);
     controller.graph.settle(20);
-    controller._renderBezelPills();
-    const pillCount = doc.querySelectorAll("#wavedash-pills-layer .wd-pill").length;
-    assertCheck("mode 1 raycasted pills rendered", pillCount >= 2);
 
     // Open & close Ctrl+T force-directed overview
     controller.openOverview();
@@ -457,7 +454,7 @@ function runSmokeTest(win, controller) {
     reloadAllWindows("css");
     assertCheck("css hot-reload preserves active state", root.getAttribute("data-wavedash") === "active");
 
-    dump(`WAVEDASH_SMOKE_PASS:${JSON.stringify({ passed: checks.length, pillCount })}\n`);
+    dump(`WAVEDASH_SMOKE_PASS:${JSON.stringify({ passed: checks.length })}\n`);
   } catch (err) {
     dump(`WAVEDASH_SMOKE_FAIL:${err.message}\n`);
   } finally {
