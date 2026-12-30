@@ -100,7 +100,12 @@ export function computeBezelRaycast({
     const node = list[i];
     if (node.id === activeNodeId) continue;
     if (node.kind === "bookmark" && !includeBookmarks) continue;
-    if (node.kind === "shadow" && !includeShadow) continue;
+    if (
+      node.kind === "shadow" &&
+      (!includeShadow || (node.parentId && activeNodeId && node.parentId !== activeNodeId))
+    ) {
+      continue;
+    }
 
     let dx = node.x - originX;
     let dy = node.y - originY;

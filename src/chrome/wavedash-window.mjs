@@ -59,52 +59,52 @@ function normalizeNavigationInput(raw) {
 }
 
 export class WaveDashWindowController {
-  constructor(win, { stylesheetUri, persistedState = null, devMode = false, onHotReload = null } = {}) {
+  constructor(win, { hub, stylesheetUri, devMode = false, onHotReload = null } = {}) {
     this.win = win;
     this.doc = win.document;
     this.gBrowser = win.gBrowser;
+    this.hub = hub;
     this.stylesheetUri = stylesheetUri;
     this.devMode = devMode;
     this.onHotReload = onHotReload;
 
-    this.graph = new WaveDashGraph();
+    // Shared cross-window graph & thumbnail cache (1 tab = 1 window = 1 graph node)
+    this.graph = hub ? hub.graph : new WaveDashGraph();
+    this._thumbCache = hub ? hub.thumbs : new Map();
+    this.winId = hub ? hub.registerWindow(win, this) : `win-${Date.now().toString(36)}`;
+
     this.mode = "bezel"; // "bezel" (Mode 1) | "controls" (Mode 2)
     this.overviewOpen = false;
     this.showBookmarks = true;
     this.showShadows = true;
     this.filterQuery = "";
 
-    // Overview camera state (world -> screen inside viewport)
+    // Overview camera state (world -> screen inside overview)
     this.camX = 0;
     this.camY = 0;
     this.camZoom = 1;
 
     // Runtime bookkeeping
-    this._tabById = new Map();
     this._bubbleEls = new Map();
-    this._thumbCache = new Map(); // nodeId -> { url, src, ts }
     this._thumbCanvas = null;
     this._cleanups = [];
     this._rafId = null;
     this._zoomRafId = null;
-    this._saveTimer = null;
     this._morphSeq = 0;
-    this._nextTabCounter = 1;
     this._acItems = [];
     this._acIndex = 0;
     this._acSeq = 0;
     this._acSuggestTimer = null;
     this._acAbort = null;
-    this._pendingParentOverride = undefined; // undefined = auto, null = root, string = explicit parentId
     this._dragState = null;
     this._panState = null;
     this._loadedSheetUri = null;
     this._destroyed = false;
 
-    this._init(persistedState);
+    this._init();
   }
 
-  _init(persistedState) {
+  _init() {
     this._loadStylesheet(this.stylesheetUri);
     const root = this.doc.documentElement;
     root.setAttribute("data-wavedash", "active");
@@ -114,16 +114,9 @@ export class WaveDashWindowController {
     this._syncThumbAspect();
 
     this._buildChromeUI();
-    this._syncExistingTabs();
+    this._syncWindowNode();
+    this._enforceSingleTabOnStartup();
 
-    if (persistedState) {
-      this.graph.hydrate(persistedState);
-    } else {
-      this.graph.settle(36);
-      this._loadStateFromDisk();
-    }
-
-    this._loadBookmarks();
     this._bindBrowserEvents();
     this._bindShortcuts();
 
@@ -133,6 +126,14 @@ export class WaveDashWindowController {
     if (this.gBrowser?.selectedTab) {
       this.win.setTimeout(() => this._captureTabThumbnail(this.gBrowser.selectedTab), 450);
     }
+  }
+
+  onHubUpdate() {
+    if (this._destroyed) return;
+    if (!this.overviewOpen) {
+      this._renderBezelPills();
+    }
+    this._updateActiveMeta();
   }
 
   _loadStylesheet(uriStr) {
@@ -262,9 +263,7 @@ export class WaveDashWindowController {
     });
     this._addListener(newTabBtn, "click", (e) => {
       e.stopPropagation();
-      this.openNewTab("about:blank", { parentId: this.graph.activeTabId });
-      this.setMode("controls");
-      this._focusUrlBar();
+      this.openNewTab("about:blank", { parentId: this.winId });
     });
     this._addListener(extBtn, "click", (e) => {
       e.stopPropagation();
@@ -272,7 +271,7 @@ export class WaveDashWindowController {
       if (nativeBtn && !nativeBtn.hidden) {
         nativeBtn.click();
       } else {
-        this.openNewTab("about:addons", { parentId: this.graph.activeTabId });
+        this.openNewTab("about:addons", { parentId: this.winId });
       }
     });
     this._addListener(bmBtn, "click", (e) => {
@@ -478,143 +477,132 @@ export class WaveDashWindowController {
   }
 
   /* ========================================================================
-     Tab Synchronization & Firefox Events
+     Single-Tab-Per-Window Sync & Enforcer (Niri Window-Per-Tab Model)
      ======================================================================== */
 
-  _ensureTabId(tab) {
-    if (!tab) return null;
-    if (!tab._wavedashId) {
-      tab._wavedashId = `tab-${Date.now().toString(36)}-${this._nextTabCounter++}`;
-    }
-    this._tabById.set(tab._wavedashId, tab);
-    return tab._wavedashId;
-  }
-
-  _extractTabInfo(tab) {
-    const id = this._ensureTabId(tab);
+  _extractPrimaryTabInfo() {
+    const tab = this.gBrowser?.selectedTab || this.gBrowser?.tabs?.[0];
     let url = "";
     try {
-      url = tab.linkedBrowser?.currentURI?.spec || "";
+      url = tab?.linkedBrowser?.currentURI?.spec || "";
     } catch {
       url = "";
     }
-    const title = tab.label || extractDomain(url) || "New Tab";
-    const favicon = tab.image || "";
-    return { id, url, title, favicon };
+    const title = tab?.label || extractDomain(url) || "New Tab";
+    const favicon = tab?.image || "";
+    return { id: this.winId, url, title, favicon };
   }
 
-  _syncExistingTabs() {
+  _syncWindowNode() {
     if (!this.gBrowser) return;
-    for (const tab of this.gBrowser.tabs) {
-      const info = this._extractTabInfo(tab);
-      const openerId = tab.openerTab ? this._ensureTabId(tab.openerTab) : null;
-      this.graph.upsertTab({ ...info, parentId: openerId });
+    const info = this._extractPrimaryTabInfo();
+    const parentId = this.hub ? this.hub.consumePendingParent(this.winId) : null;
+    this.graph.upsertTab({ ...info, parentId });
+    this.hub?.onWindowFocused(this.winId);
+    this.hub?.broadcastUpdate(this.winId);
+  }
+
+  _detachTabToWindow(tab) {
+    if (
+      this._destroyed ||
+      !tab ||
+      tab.closing ||
+      tab._wavedashDetaching ||
+      !this.gBrowser ||
+      this.gBrowser.tabs.length <= 1
+    ) {
+      return;
     }
-    const selected = this.gBrowser.selectedTab;
-    if (selected) {
-      this.graph.setActiveTab(this._ensureTabId(selected));
+    tab._wavedashDetaching = true;
+    try {
+      this.hub?.setPendingParent(this.winId);
+      this.gBrowser.replaceTabWithWindow(tab);
+    } catch (err) {
+      tab._wavedashDetaching = false;
+      console.warn("[WaveDash] Failed detaching extra tab to window:", err);
     }
   }
 
-  async _loadBookmarks() {
-    const PlacesUtils = getPlacesUtils();
-    if (!PlacesUtils) return;
-    try {
-      const tree = await PlacesUtils.promiseBookmarksTree(PlacesUtils.bookmarks.rootGuid);
-      const flat = [];
-      const walk = (item) => {
-        if (!item) return;
-        if (item.uri && /^https?:\/\//i.test(item.uri)) {
-          flat.push({
-            guid: item.guid,
-            url: item.uri,
-            title: item.title || extractDomain(item.uri),
-            lastModified: item.lastModified || 0,
-          });
-        }
-        if (Array.isArray(item.children)) {
-          for (const child of item.children) walk(child);
-        }
-      };
-      walk(tree);
-      flat.sort((a, b) => (b.lastModified || 0) - (a.lastModified || 0));
-      this.graph.setBookmarks(flat, 24);
-      this._renderBezelPills();
-    } catch (err) {
-      console.warn("[WaveDash] Could not read Places bookmarks:", err);
-    }
+  _enforceSingleTabOnStartup() {
+    if (!this.gBrowser || Services.env.get("WAVEDASH_SMOKE_TEST") === "1") return;
+    const tabs = [...this.gBrowser.tabs];
+    if (tabs.length <= 1) return;
+
+    // Pop restored extra tabs out into their own dedicated Niri windows
+    const extras = tabs.slice(1, 13);
+    extras.forEach((extraTab, idx) => {
+      this.win.setTimeout(() => {
+        this._detachTabToWindow(extraTab);
+      }, 120 + idx * 80);
+    });
   }
 
   _bindBrowserEvents() {
     const container = this.gBrowser?.tabContainer;
     if (container) {
+      // Strictly enforce one tab per window: any 2nd tab immediately pops into its own window
       this._addListener(container, "TabOpen", (e) => {
         const tab = e.target;
-        const info = this._extractTabInfo(tab);
-        let parentId = null;
-        if (this._pendingParentOverride !== undefined) {
-          parentId = this._pendingParentOverride;
-          this._pendingParentOverride = undefined;
-        } else if (tab.openerTab) {
-          parentId = this._ensureTabId(tab.openerTab);
-        } else if (this.graph.activeTabId) {
-          parentId = this.graph.activeTabId;
-        }
-        this.graph.upsertTab({ ...info, parentId });
-        this._renderBezelPills();
-        this._scheduleSave();
+        if (!tab || !this.gBrowser) return;
+        this.win.setTimeout(() => {
+          if (this._destroyed || !this.gBrowser) return;
+          if (this.gBrowser.tabs.length > 1 && tab.parentNode) {
+            this._detachTabToWindow(tab);
+          } else {
+            this._syncWindowNode();
+            this._renderBezelPills();
+          }
+        }, 40);
       });
 
-      this._addListener(container, "TabClose", (e) => {
-        const tab = e.target;
-        const id = tab._wavedashId;
-        if (id) {
-          this.graph.removeTab(id);
-          this._tabById.delete(id);
-          this._removeBubbleEl(id);
-          this._renderBezelPills();
-          this._scheduleSave();
-        }
-      });
-
-      this._addListener(container, "TabSelect", (e) => {
-        const tab = e.target;
-        const info = this._extractTabInfo(tab);
+      this._addListener(container, "TabSelect", () => {
+        const info = this._extractPrimaryTabInfo();
         this.graph.upsertTab(info);
-        this.graph.setActiveTab(info.id);
-        this.graph.setShadowLinks(info.id, []);
+        this.graph.setShadowLinks(this.winId, []);
         this._updateActiveMeta();
         this._renderBezelPills();
         this._requestActivePageScan();
-        this.win.setTimeout(() => this._captureTabThumbnail(tab), 220);
+        if (this.gBrowser?.selectedTab) {
+          this.win.setTimeout(() => this._captureTabThumbnail(this.gBrowser.selectedTab), 220);
+        }
+        this.hub?.broadcastUpdate(this.winId);
         this._scheduleSave();
       });
 
       this._addListener(container, "TabAttrModified", (e) => {
-        const tab = e.target;
-        const info = this._extractTabInfo(tab);
+        if (e.target !== this.gBrowser?.selectedTab) return;
+        const info = this._extractPrimaryTabInfo();
         this.graph.upsertTab(info);
-        if (tab === this.gBrowser.selectedTab) {
-          this._updateActiveMeta();
-        }
+        this._updateActiveMeta();
         this._renderBezelPills();
+        this.hub?.broadcastUpdate(this.winId);
       });
     }
 
-    // Track navigations inside tabs
+    // Cross-window focus tracking -> builds sequential visit attraction between Niri windows!
+    const onFocusWindow = () => {
+      if (this._destroyed) return;
+      this.hub?.onWindowFocused(this.winId);
+    };
+    this._addListener(this.win, "activate", onFocusWindow);
+    this._addListener(this.win, "focus", onFocusWindow);
+
+    // Track navigations inside this window's tab
     const progressListener = {
       onLocationChange: (browser) => {
         const tab = this.gBrowser?.getTabForBrowser?.(browser);
-        if (!tab) return;
-        const info = this._extractTabInfo(tab);
+        if (!tab || tab !== this.gBrowser.selectedTab) return;
+        const info = this._extractPrimaryTabInfo();
         this.graph.upsertTab(info);
-        this._bubbleEls.get(info.id)?.querySelector(".wd-card-thumb")?.setAttribute("data-has-live", "false");
-        if (tab === this.gBrowser.selectedTab) {
-          this._updateActiveMeta();
-          this._requestActivePageScan();
-          this.win.setTimeout(() => this._captureTabThumbnail(tab, true), 550);
-        }
+        this._bubbleEls
+          .get(this.winId)
+          ?.querySelector(".wd-card-thumb")
+          ?.setAttribute("data-has-live", "false");
+        this._updateActiveMeta();
+        this._requestActivePageScan();
+        this.win.setTimeout(() => this._captureTabThumbnail(tab, true), 550);
         this._renderBezelPills();
+        this.hub?.broadcastUpdate(this.winId);
         this._scheduleSave();
       },
     };
@@ -710,21 +698,19 @@ export class WaveDashWindowController {
   onPageSignals(browser, data) {
     if (this._destroyed || !data) return;
     const tab = this.gBrowser?.getTabForBrowser?.(browser);
-    if (!tab) return;
-    const info = this._extractTabInfo(tab);
+    if (!tab || tab !== this.gBrowser.selectedTab) return;
+    const info = this._extractPrimaryTabInfo();
     this.graph.upsertTab({
       ...info,
       url: data.url || info.url,
       keywords: data.keywords || [],
     });
 
-    if (tab === this.gBrowser.selectedTab) {
-      this.graph.setShadowLinks(info.id, data.links || [], {
-        viewportArea: data.viewportArea || this.win.innerWidth * this.win.innerHeight,
-        maxShadowTabs: 6,
-      });
-      this._renderBezelPills();
-    }
+    this.graph.setShadowLinks(this.winId, data.links || [], {
+      viewportArea: data.viewportArea || this.win.innerWidth * this.win.innerHeight,
+      maxShadowTabs: 6,
+    });
+    this._renderBezelPills();
   }
 
   /* ========================================================================
@@ -763,7 +749,7 @@ export class WaveDashWindowController {
 
   _updateActiveMeta() {
     if (!this.activeMetaEl) return;
-    const active = this.graph.nodes.get(this.graph.activeTabId);
+    const active = this.graph.nodes.get(this.winId);
     if (!active) {
       this.activeMetaEl.textContent = "WaveDash";
       return;
@@ -784,6 +770,7 @@ export class WaveDashWindowController {
     const layout = this.graph.computeBezelLayout({
       width,
       height,
+      activeNodeId: this.winId,
       bezelX: BEZEL_X,
       bezelY: BEZEL_Y,
       includeBookmarks: false,
@@ -867,51 +854,54 @@ export class WaveDashWindowController {
 
   _activateNode(node) {
     if (node.kind === "tab") {
-      const tab = this._tabById.get(node.id);
-      if (tab && this.gBrowser) {
-        this.gBrowser.selectedTab = tab;
+      if (node.id !== this.winId) {
+        this.hub?.focusWindow(node.id);
       }
       return;
     }
 
     if (node.kind === "shadow" || node.kind === "bookmark") {
-      // Check if URL is already open
-      for (const tab of this.gBrowser?.tabs || []) {
-        if (tab.linkedBrowser?.currentURI?.spec === node.url) {
-          this.gBrowser.selectedTab = tab;
-          return;
+      const existingWinId = this.hub?.findWindowByUrl(node.url);
+      if (existingWinId) {
+        if (existingWinId !== this.winId) {
+          this.hub.focusWindow(existingWinId);
         }
+        return;
       }
       this.openNewTab(node.url, {
-        parentId: node.kind === "shadow" ? this.graph.activeTabId : null,
+        parentId: node.kind === "shadow" ? this.winId : null,
       });
     }
   }
 
   _closeTabById(id) {
-    const tab = this._tabById.get(id);
-    if (tab && this.gBrowser && this.gBrowser.tabs.length > 1) {
-      this.gBrowser.removeTab(tab);
+    if (id === this.winId) {
+      this.win.close();
+    } else {
+      this.hub?.closeWindow(id);
     }
   }
 
-  openNewTab(url, { parentId = undefined, inBackground = false } = {}) {
-    if (!this.gBrowser) return null;
-    this._pendingParentOverride = parentId;
+  openNewTab(url, { parentId = undefined } = {}) {
+    const targetUrl = url || "about:blank";
+    const resolvedParent = parentId === undefined ? this.winId : parentId;
+    this.hub?.setPendingParent(resolvedParent);
     try {
       const triggeringPrincipal = Services.scriptSecurityManager.getSystemPrincipal();
-      const tab = this.gBrowser.addTab(url || "about:blank", {
-        triggeringPrincipal,
-        relatedToCurrent: Boolean(parentId),
-      });
-      if (!inBackground) {
-        this.gBrowser.selectedTab = tab;
+      if (typeof this.win.openTrustedLinkIn === "function") {
+        this.win.openTrustedLinkIn(targetUrl, "window", { triggeringPrincipal });
+        return true;
       }
-      return tab;
+      this.win.openDialog(
+        "chrome://browser/content/browser.xhtml",
+        "_blank",
+        "chrome,all,dialog=no",
+        targetUrl
+      );
+      return true;
     } catch (err) {
-      this._pendingParentOverride = undefined;
-      console.error("[WaveDash] Failed opening tab:", err);
-      return null;
+      console.error("[WaveDash] Failed opening new window:", err);
+      return false;
     }
   }
 
@@ -948,7 +938,7 @@ export class WaveDashWindowController {
   }
 
   _centerCameraOnActive() {
-    const active = this.graph.nodes.get(this.graph.activeTabId);
+    const active = this.graph.nodes.get(this.winId);
     if (active) {
       this.camX = active.x;
       this.camY = active.y;
@@ -993,7 +983,7 @@ export class WaveDashWindowController {
     const stageW = stageRect.width > 10 ? stageRect.width : ov.w;
     const stageH = stageRect.height > 10 ? stageRect.height : ov.h;
 
-    const cardEl = this._bubbleEls.get(nodeId || this.graph.activeTabId);
+    const cardEl = this._bubbleEls.get(nodeId || this.winId);
     const thumbEl = cardEl?.querySelector(".wd-card-thumb");
 
     let thumbX = (stageW - 198) / 2;
@@ -1113,7 +1103,7 @@ export class WaveDashWindowController {
 
   async _captureTabThumbnail(tab, force = false) {
     if (this._destroyed || !tab || !tab.linkedBrowser) return null;
-    const id = this._ensureTabId(tab);
+    const id = this.winId;
     let url = "";
     try {
       url = tab.linkedBrowser.currentURI?.spec || "";
@@ -1208,7 +1198,7 @@ export class WaveDashWindowController {
     this._renderOverviewFrame();
 
     const activeTab = this.gBrowser?.selectedTab;
-    const activeId = this.graph.activeTabId;
+    const activeId = this.winId;
     const activeUrl = activeTab?.linkedBrowser?.currentURI?.spec || "";
 
     (async () => {
@@ -1270,7 +1260,8 @@ export class WaveDashWindowController {
     this._stopOverviewLoop();
 
     const root = this.doc.documentElement;
-    const nodeId = targetNodeId || this.graph.activeTabId;
+    const nodeId = targetNodeId || this.winId;
+    const switchingOtherWindow = Boolean(targetNodeId && targetNodeId !== this.winId);
 
     // 1. Measure the exact clicked/target FDL card thumbnail at resting scale=1
     this.worldStageEl.style.transform = "";
@@ -1282,13 +1273,8 @@ export class WaveDashWindowController {
     root.setAttribute("data-wavedash-morph", "leaving");
     root.setAttribute("data-wavedash-browser-hidden", "true");
 
-    // 2. Switch real Firefox tab underneath right away so it paints during the zoom-in
-    if (typeof beforeExpand === "function") {
-      beforeExpand();
-    }
-
-    // 3. Smooth exponential camera zoom-in from FDL overview (p=1) -> 1:1 full webpage (p=0), NO crossfade!
-    const duration = 480;
+    // 2. Smooth exponential camera zoom-in from FDL overview (p=1) -> 1:1 full webpage (p=0), NO crossfade!
+    const duration = switchingOtherWindow ? 260 : 480;
     const startTime = this.win.performance.now();
 
     const stepZoomIn = (now) => {
@@ -1301,12 +1287,15 @@ export class WaveDashWindowController {
         this._zoomRafId = this.win.requestAnimationFrame(stepZoomIn);
       } else {
         this._zoomRafId = null;
-        // 4. Instant 1-frame hotswap back to live interactive #browser (NO crossfade!)
+        // 3. Instant 1-frame hotswap back to live window (and focus target window if different)
         root.setAttribute("data-wavedash-browser-hidden", "false");
         root.setAttribute("data-wavedash-morph", "idle");
         this._clearMorphAnimations();
         this._renderBezelPills();
         this._scheduleSave();
+        if (typeof beforeExpand === "function") {
+          beforeExpand();
+        }
       }
     };
 
@@ -1548,7 +1537,7 @@ export class WaveDashWindowController {
       item.kind === "search"
         ? googleSearchUrl(item.query || item.title)
         : item.url || normalizeNavigationInput(item.title);
-    const parentId = asRoot ? null : this.graph.activeTabId;
+    const parentId = asRoot ? null : this.winId;
     this.openNewTab(url, { parentId });
     this.closeOverview();
     this.setMode("bezel");
@@ -1564,16 +1553,14 @@ export class WaveDashWindowController {
     const raw = (this.overviewInput?.value || "").trim();
     if (!raw) {
       this.openNewTab("about:blank", {
-        parentId: asRoot ? null : this.graph.activeTabId,
+        parentId: asRoot ? null : this.winId,
       });
       this.closeOverview();
-      this.setMode("controls");
-      this._focusUrlBar();
       return;
     }
 
     const url = normalizeNavigationInput(raw);
-    const parentId = asRoot ? null : this.graph.activeTabId;
+    const parentId = asRoot ? null : this.winId;
     this.openNewTab(url, { parentId });
     this.closeOverview();
     this.setMode("bezel");
@@ -1793,7 +1780,7 @@ export class WaveDashWindowController {
       const from = this.graph.nodes.get(edge.from);
       const to = this.graph.nodes.get(edge.to);
       if (!from || !to) continue;
-      if (to.kind === "shadow" && !this.showShadows) continue;
+      if (to.kind === "shadow" && (!this.showShadows || to.parentId !== this.winId)) continue;
 
       const p1 = this._worldToScreen(from.x, from.y);
       const p2 = this._worldToScreen(to.x, to.y);
@@ -1836,7 +1823,7 @@ export class WaveDashWindowController {
 
     for (const node of this.graph.nodes.values()) {
       if (node.kind === "bookmark" && !this.showBookmarks) continue;
-      if (node.kind === "shadow" && !this.showShadows) continue;
+      if (node.kind === "shadow" && (!this.showShadows || node.parentId !== this.winId)) continue;
 
       visibleIds.add(node.id);
       const el = this._ensureBubbleEl(node);
@@ -1844,7 +1831,7 @@ export class WaveDashWindowController {
       el.style.left = `${pt.x}px`;
       el.style.top = `${pt.y}px`;
       el.style.setProperty("--wd-cluster-color", node.clusterColor || "#8aa8d6");
-      el.setAttribute("data-active", String(node.id === this.graph.activeTabId));
+      el.setAttribute("data-active", String(node.id === this.winId));
 
       const matches =
         !q ||
@@ -1913,52 +1900,19 @@ export class WaveDashWindowController {
      State Persistence & Clean Hot-Reload Teardown
      ======================================================================== */
 
-  _stateFilePath() {
-    try {
-      return PathUtils.join(PathUtils.profileDir, "wavedash-state.json");
-    } catch {
-      return null;
-    }
-  }
-
-  async _loadStateFromDisk() {
-    const path = this._stateFilePath();
-    if (!path || typeof IOUtils === "undefined") return;
-    try {
-      if (await IOUtils.exists(path)) {
-        const data = await IOUtils.readJSON(path);
-        this.graph.hydrate(data);
-        this._renderBezelPills();
-      }
-    } catch {
-      // ignore first-run missing or malformed state
-    }
-  }
-
   _scheduleSave() {
-    if (this._saveTimer) this.win.clearTimeout(this._saveTimer);
-    this._saveTimer = this.win.setTimeout(async () => {
-      this._saveTimer = null;
-      const path = this._stateFilePath();
-      if (!path || typeof IOUtils === "undefined") return;
-      try {
-        await IOUtils.writeJSON(path, this.graph.serialize());
-      } catch {
-        // ignore disk write failures
-      }
-    }, 800);
+    this.hub?.scheduleSave();
   }
 
-  exportRuntimeState() {
-    return this.graph.serialize();
-  }
-
-  destroy() {
+  destroy({ keepInHub = false } = {}) {
     this._destroyed = true;
     this._stopOverviewLoop();
     this._clearMorphAnimations();
     this._clearAutocomplete();
-    if (this._saveTimer) this.win.clearTimeout(this._saveTimer);
+
+    if (!keepInHub) {
+      this.hub?.unregisterWindow(this.winId);
+    }
 
     for (const fn of this._cleanups) fn();
     this._cleanups = [];

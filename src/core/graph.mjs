@@ -212,9 +212,9 @@ export class WaveDashGraph {
   }
 
   setShadowLinks(activeTabId, rawLinks = [], { viewportArea = 1280 * 800, maxShadowTabs = 6 } = {}) {
-    // Clear previous shadow nodes
+    // Clear previous shadow nodes belonging to this tab/window
     for (const [id, node] of this.nodes.entries()) {
-      if (node.kind === "shadow") {
+      if (node.kind === "shadow" && node.parentId === activeTabId) {
         this.nodes.delete(id);
       }
     }
@@ -318,6 +318,7 @@ export class WaveDashGraph {
   computeBezelLayout({
     width,
     height,
+    activeNodeId = null,
     bezelSize = 48,
     bezelX = null,
     bezelY = null,
@@ -329,7 +330,7 @@ export class WaveDashGraph {
     }
     return computeBezelRaycast({
       nodes: this.nodes,
-      activeNodeId: this.activeTabId,
+      activeNodeId: activeNodeId || this.activeTabId,
       width,
       height,
       bezelSize,
