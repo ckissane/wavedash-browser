@@ -16,6 +16,7 @@ import {
 } from "resource://wavedash/core/autocomplete.mjs";
 
 const HTML_NS = "http://www.w3.org/1999/xhtml";
+const BOTTOM_BAR_HEIGHT = 44;
 
 function getPlacesUtils() {
   try {
@@ -769,12 +770,14 @@ export class WaveDashWindowController {
 
   _getViewportRect() {
     const w = Math.max(200, this.win.innerWidth || 1280);
-    const h = Math.max(160, this.win.innerHeight || 800);
+    const h = Math.max(160, (this.win.innerHeight || 800) - BOTTOM_BAR_HEIGHT);
     return { w, h };
   }
 
   _getOverviewRect() {
-    return this._getViewportRect();
+    const w = Math.max(200, this.win.innerWidth || 1280);
+    const h = Math.max(160, this.win.innerHeight || 800);
+    return { w, h };
   }
 
   _worldToScreen(wx, wy) {
@@ -866,11 +869,12 @@ export class WaveDashWindowController {
   }
 
   _applyStageZoom(metrics, p) {
-    // p = 0 -> thumbnail fills 100% of viewport; p = 1 -> resting FDL overview (scale = 1)
-    const { stageW, stageH, tcx, tcy, zoomFull, thumbEl } = metrics;
+    // p = 0 -> thumbnail covers exact #browser viewport (0, 0, vpW, vpH); p = 1 -> resting FDL overview (scale = 1)
+    const { tcx, tcy, zoomFull, thumbEl } = metrics;
+    const vp = this._getViewportRect();
     const s = Math.pow(zoomFull, 1 - p);
-    const screenCx = (stageW / 2) * (1 - p) + tcx * p;
-    const screenCy = (stageH / 2) * (1 - p) + tcy * p;
+    const screenCx = (vp.w / 2) * (1 - p) + tcx * p;
+    const screenCy = (vp.h / 2) * (1 - p) + tcy * p;
     const tx = screenCx - tcx * s;
     const ty = screenCy - tcy * s;
 

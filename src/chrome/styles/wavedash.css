@@ -1,6 +1,7 @@
 /* WaveDash Browser — Full-Bleed Niri Firefox Fork Stylesheet */
 
 :root[data-wavedash="active"] {
+  --wd-bottom-bar: 44px;
   --wd-bg: #181a1f;
   --wd-bg-elevated: #23262e;
   --wd-border: rgba(255, 255, 255, 0.08);
@@ -37,10 +38,10 @@
   pointer-events: none !important;
 }
 
-/* Full-bleed webpage viewport — zero border padding */
+/* Edge-to-edge webpage viewport with compact bottom URL & extensions bar (zero side/top padding) */
 :root[data-wavedash="active"] #browser {
   position: fixed !important;
-  inset: 0 !important;
+  inset: 0 0 var(--wd-bottom-bar) 0 !important;
   width: auto !important;
   height: auto !important;
   border-radius: 0 !important;
@@ -63,55 +64,51 @@
 }
 
 /* ==========================================================================
-   Floating Controls HUD (Ctrl+L / F2 — Bottom URL Bar + Top Extensions/Settings)
+   Permanent Bottom URL & Extensions Bar (Hidden only during Ctrl+T Overview)
    ========================================================================== */
 
 :root[data-wavedash="active"] #navigator-toolbox {
   position: fixed !important;
-  left: 16px !important;
-  right: 16px !important;
-  bottom: 12px !important;
+  left: 0 !important;
+  right: 0 !important;
+  bottom: 0 !important;
   top: auto !important;
-  height: 44px !important;
-  min-height: 44px !important;
-  background: transparent !important;
-  border: none !important;
+  height: var(--wd-bottom-bar) !important;
+  min-height: var(--wd-bottom-bar) !important;
+  background: var(--wd-bg) !important;
+  border-top: 1px solid rgba(255, 255, 255, 0.08) !important;
   box-shadow: none !important;
   z-index: 600 !important;
   display: flex !important;
   align-items: center !important;
   justify-content: center !important;
-  transition: opacity 160ms ease, transform 200ms cubic-bezier(0.22, 1, 0.36, 1) !important;
-}
-
-:root[data-wavedash="active"][data-wavedash-mode="clean"] #navigator-toolbox,
-:root[data-wavedash="active"][data-wavedash-overview="open"] #navigator-toolbox {
-  opacity: 0 !important;
-  pointer-events: none !important;
-  transform: translateY(18px) !important;
-}
-
-:root[data-wavedash="active"][data-wavedash-mode="controls"] #navigator-toolbox {
   opacity: 1 !important;
   pointer-events: auto !important;
-  transform: translateY(0px) !important;
+  transform: none !important;
+}
+
+:root[data-wavedash="active"][data-wavedash-overview="open"] #navigator-toolbox,
+:root[data-wavedash="active"][data-wavedash-morph="entering"] #navigator-toolbox,
+:root[data-wavedash="active"][data-wavedash-morph="leaving"] #navigator-toolbox {
+  visibility: hidden !important;
+  pointer-events: none !important;
 }
 
 :root[data-wavedash="active"] #nav-bar {
   width: 100% !important;
-  height: 42px !important;
-  min-height: 42px !important;
-  background: rgba(26, 29, 36, 0.96) !important;
-  border: 1px solid rgba(255, 255, 255, 0.13) !important;
-  border-radius: 12px !important;
+  height: var(--wd-bottom-bar) !important;
+  min-height: var(--wd-bottom-bar) !important;
+  background: var(--wd-bg) !important;
+  border: none !important;
+  border-radius: 0 !important;
   padding: 0 8px !important;
-  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.5) !important;
+  box-shadow: none !important;
   color: var(--wd-text) !important;
 }
 
 :root[data-wavedash="active"] #urlbar-background {
-  background: rgba(16, 18, 23, 0.92) !important;
-  border: 1px solid rgba(255, 255, 255, 0.13) !important;
+  background: rgba(14, 16, 21, 0.92) !important;
+  border: 1px solid rgba(255, 255, 255, 0.12) !important;
   border-radius: 9px !important;
 }
 
