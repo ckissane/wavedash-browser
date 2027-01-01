@@ -128,41 +128,6 @@
   overflow-y: auto !important;
 }
 
-#wavedash-controls-top {
-  position: fixed;
-  top: 12px;
-  left: 16px;
-  right: 16px;
-  height: 40px;
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 10px;
-  pointer-events: none;
-  opacity: 0;
-  transform: translateY(-14px);
-  transition: opacity 160ms ease, transform 200ms cubic-bezier(0.22, 1, 0.36, 1);
-  z-index: 550;
-  font-family: -apple-system, BlinkMacSystemFont, "Inter", "Segoe UI", system-ui, sans-serif;
-}
-
-:root[data-wavedash-mode="controls"] #wavedash-controls-top {
-  opacity: 1;
-  transform: translateY(0px);
-}
-
-:root[data-wavedash-overview="open"] #wavedash-controls-top {
-  opacity: 0 !important;
-  pointer-events: none !important;
-}
-
-.wd-controls-group {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  pointer-events: auto;
-}
-
 .wd-ctrl-btn {
   height: 30px;
   padding: 0 10px;
@@ -193,23 +158,6 @@
 
 .wd-ctrl-btn.wd-accent:hover {
   background: rgba(138, 168, 214, 0.3);
-}
-
-.wd-active-meta {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  max-width: 340px;
-  padding: 5px 10px;
-  border-radius: 9px;
-  background: rgba(24, 27, 34, 0.92);
-  border: 1px solid rgba(255, 255, 255, 0.1);
-  color: var(--wd-text);
-  font-size: 12px;
-  font-weight: 600;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
 }
 
 /* ==========================================================================
@@ -256,10 +204,8 @@
   will-change: transform;
 }
 
-/* Keep HUD out of the way during active camera zoom */
-:root[data-wavedash-morph="entering"] .wd-overview-hud-top,
+/* Keep bottom command bar out of the way during active camera zoom */
 :root[data-wavedash-morph="entering"] .wd-overview-command-wrap,
-:root[data-wavedash-morph="leaving"] .wd-overview-hud-top,
 :root[data-wavedash-morph="leaving"] .wd-overview-command-wrap {
   visibility: hidden;
   pointer-events: none;
@@ -482,40 +428,7 @@
   color: #ffffff;
 }
 
-/* Overview HUD (top hints & bottom floating command/new-tab bar) */
-.wd-overview-hud-top {
-  position: absolute;
-  top: 16px;
-  left: 18px;
-  right: 18px;
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  pointer-events: none;
-  z-index: 60;
-}
-
-.wd-hud-pill {
-  pointer-events: auto;
-  display: inline-flex;
-  align-items: center;
-  gap: 8px;
-  padding: 6px 12px;
-  border-radius: 999px;
-  background: rgba(20, 23, 28, 0.85);
-  border: 1px solid rgba(255, 255, 255, 0.12);
-  color: var(--wd-text);
-  font-size: 12px;
-  font-weight: 600;
-  backdrop-filter: blur(10px);
-}
-
-.wd-hud-actions {
-  display: flex;
-  gap: 8px;
-  pointer-events: auto;
-}
-
+/* Bottom floating command/new-tab bar inside overview */
 .wd-overview-command-wrap {
   position: absolute;
   left: 50%;
@@ -650,20 +563,4 @@
 
 .wd-overview-input::placeholder {
   color: rgba(200, 210, 224, 0.55);
-}
-
-.wd-legend {
-  display: flex;
-  align-items: center;
-  gap: 12px;
-  font-size: 11px;
-  color: var(--wd-text-muted);
-}
-
-.wd-legend-dot {
-  width: 8px;
-  height: 8px;
-  border-radius: 50%;
-  display: inline-block;
-  margin-right: 4px;
 }

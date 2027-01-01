@@ -186,116 +186,12 @@ export class WaveDashWindowController {
       doc.getElementById(staleId)?.remove();
     }
 
-    // 1. Floating Top Controls Bar (shown on Ctrl+L / F2)
-    this.controlsTop = makeEl(doc, "div", { id: "wavedash-controls-top" });
-    const leftGroup = makeEl(doc, "div", { class: "wd-controls-group" });
-    const rightGroup = makeEl(doc, "div", { class: "wd-controls-group" });
-
-    this.activeMetaEl = makeEl(doc, "div", { class: "wd-active-meta" }, "WaveDash");
-    const overviewBtn = makeEl(doc, "button", { class: "wd-ctrl-btn wd-accent", type: "button" }, "◎ Tab Graph (Ctrl+T)");
-    const newTabBtn = makeEl(doc, "button", { class: "wd-ctrl-btn", type: "button" }, "+ New Tab");
-    leftGroup.append(overviewBtn, newTabBtn, this.activeMetaEl);
-
-    const extBtn = makeEl(doc, "button", { class: "wd-ctrl-btn", type: "button" }, "🧩 Extensions");
-    const bmBtn = makeEl(doc, "button", { class: "wd-ctrl-btn", type: "button" }, "★ Bookmarks");
-    const histBtn = makeEl(doc, "button", { class: "wd-ctrl-btn", type: "button" }, "◷ History");
-    const settingsBtn = makeEl(doc, "button", { class: "wd-ctrl-btn", type: "button" }, "⚙ Settings");
-    const hideBtn = makeEl(doc, "button", { class: "wd-ctrl-btn", type: "button" }, "✕ Hide");
-    rightGroup.append(extBtn, bmBtn, histBtn, settingsBtn);
-
-    if (this.devMode) {
-      const reloadBtn = makeEl(doc, "button", { class: "wd-ctrl-btn", type: "button", title: "Hot reload WaveDash UI (Ctrl+Shift+Alt+R)" }, "↻ Dev");
-      this._addListener(reloadBtn, "click", (e) => {
-        e.stopPropagation();
-        this.onHotReload?.();
-      });
-      rightGroup.appendChild(reloadBtn);
-    }
-    rightGroup.appendChild(hideBtn);
-
-    this.controlsTop.append(leftGroup, rightGroup);
-    host.appendChild(this.controlsTop);
-
-    this._addListener(overviewBtn, "click", (e) => {
-      e.stopPropagation();
-      this.openOverview();
-    });
-    this._addListener(newTabBtn, "click", (e) => {
-      e.stopPropagation();
-      this.openNewTab("about:blank", { parentId: this.winId });
-    });
-    this._addListener(extBtn, "click", (e) => {
-      e.stopPropagation();
-      const nativeBtn = doc.getElementById("unified-extensions-button");
-      if (nativeBtn && !nativeBtn.hidden) {
-        nativeBtn.click();
-      } else {
-        this.openNewTab("about:addons", { parentId: this.winId });
-      }
-    });
-    this._addListener(bmBtn, "click", (e) => {
-      e.stopPropagation();
-      try {
-        this.win.PlacesCommandHook?.showPlacesOrganizer("AllBookmarks");
-      } catch {
-        this.openNewTab("chrome://browser/content/places/places.xhtml");
-      }
-    });
-    this._addListener(histBtn, "click", (e) => {
-      e.stopPropagation();
-      try {
-        this.win.PlacesCommandHook?.showPlacesOrganizer("History");
-      } catch {
-        this.openNewTab("about:history");
-      }
-    });
-    this._addListener(settingsBtn, "click", (e) => {
-      e.stopPropagation();
-      try {
-        this.win.openPreferences();
-      } catch {
-        this.openNewTab("about:preferences");
-      }
-    });
-    this._addListener(hideBtn, "click", (e) => {
-      e.stopPropagation();
-      this.setMode("clean");
-    });
-
-    // 4. Force-Directed Layout Overview (Ctrl+T / Cmd+T)
+    // Force-Directed Layout Overview (Ctrl+T / Cmd+T)
     this.overviewEl = makeEl(doc, "div", { id: "wavedash-overview" });
     this.worldStageEl = makeEl(doc, "div", { id: "wavedash-world-stage" });
     this.overviewCanvas = makeEl(doc, "canvas", { id: "wavedash-overview-canvas" });
     this.overviewNodesEl = makeEl(doc, "div", { id: "wavedash-overview-nodes" });
     this.worldStageEl.append(this.overviewCanvas, this.overviewNodesEl);
-
-    const hudTop = makeEl(doc, "div", { class: "wd-overview-hud-top" });
-    const legendPill = makeEl(doc, "div", { class: "wd-hud-pill" });
-    legendPill.appendChild(makeEl(doc, "span", {}, "WaveDash Tab Graph"));
-    const legendRow = makeEl(doc, "span", { class: "wd-legend" });
-    const legendItems = [
-      { label: "Tree", bg: "#8aa8d6" },
-      { label: "Visit Flow", bg: "#e2b487" },
-      { label: "Bookmarks", bg: "#b39ddb" },
-      { label: "Shadow Links", bg: "rgba(186, 200, 224, 0.35)", dashed: true },
-    ];
-    for (const item of legendItems) {
-      const wrap = makeEl(doc, "span");
-      const dot = makeEl(doc, "i", { class: "wd-legend-dot" });
-      dot.style.background = item.bg;
-      if (item.dashed) dot.style.border = "1px dashed rgba(210, 220, 240, 0.8)";
-      wrap.append(dot, doc.createTextNode(item.label));
-      legendRow.appendChild(wrap);
-    }
-    legendPill.appendChild(legendRow);
-
-    const hudActions = makeEl(doc, "div", { class: "wd-hud-actions" });
-    const toggleBmBtn = makeEl(doc, "button", { class: "wd-ctrl-btn", type: "button" }, "★ Bookmarks: On");
-    const toggleShadowBtn = makeEl(doc, "button", { class: "wd-ctrl-btn", type: "button" }, "◌ Shadow Links: On");
-    const reclusterBtn = makeEl(doc, "button", { class: "wd-ctrl-btn", type: "button" }, "✦ Re-Layout");
-    const backBtn = makeEl(doc, "button", { class: "wd-ctrl-btn wd-accent", type: "button" }, "↩ Back (Esc)");
-    hudActions.append(toggleBmBtn, toggleShadowBtn, reclusterBtn, backBtn);
-    hudTop.append(legendPill, hudActions);
 
     // Floating New Tab / Search command bar + upward autocomplete dropdown inside overview
     const commandWrap = makeEl(doc, "div", { class: "wd-overview-command-wrap" });
@@ -317,26 +213,8 @@ export class WaveDashWindowController {
     commandBar.append(this.overviewInput, goBtn);
     commandWrap.append(this.acListEl, commandBar);
 
-    this.overviewEl.append(this.worldStageEl, hudTop, commandWrap);
+    this.overviewEl.append(this.worldStageEl, commandWrap);
     host.appendChild(this.overviewEl);
-
-    this._addListener(toggleBmBtn, "click", () => {
-      this.showBookmarks = !this.showBookmarks;
-      toggleBmBtn.textContent = `★ Bookmarks: ${this.showBookmarks ? "On" : "Off"}`;
-    });
-    this._addListener(toggleShadowBtn, "click", () => {
-      this.showShadows = !this.showShadows;
-      toggleShadowBtn.textContent = `◌ Shadow Links: ${this.showShadows ? "On" : "Off"}`;
-    });
-    this._addListener(reclusterBtn, "click", () => {
-      for (const node of this.graph.nodes.values()) {
-        node.pinned = false;
-      }
-      this.graph.recomputeSemantics();
-      this.graph.settle(45);
-      this._centerCameraOnActive();
-    });
-    this._addListener(backBtn, "click", () => this.closeOverview());
 
     this._addListener(this.overviewInput, "input", () => {
       const val = this.overviewInput.value;
@@ -1775,7 +1653,6 @@ export class WaveDashWindowController {
     for (const fn of this._cleanups) fn();
     this._cleanups = [];
 
-    this.controlsTop?.remove();
     this.overviewEl?.remove();
 
     if (this._loadedSheetUri) {

@@ -406,7 +406,7 @@ function runSmokeTest(win, controller) {
     assertCheck("initial mode is clean (full-bleed)", root.getAttribute("data-wavedash-mode") === "clean");
     assertCheck("no border bezel element", !doc.getElementById("wavedash-bezel"));
     assertCheck("no border pills layer", !doc.getElementById("wavedash-pills-layer"));
-    assertCheck("controls top mounted", Boolean(doc.getElementById("wavedash-controls-top")));
+    assertCheck("no top controls bar", !doc.getElementById("wavedash-controls-top"));
     assertCheck("overview mounted", Boolean(doc.getElementById("wavedash-overview")));
     assertCheck("world stage mounted", Boolean(doc.getElementById("wavedash-world-stage")));
     assertCheck("single tab per window enforced", win.gBrowser.tabs.length === 1);
